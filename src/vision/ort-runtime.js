@@ -278,7 +278,7 @@ export async function createSessionWithFallback(modelBytes, options = {}) {
       return { ort, session, provider: ep, initMs: Math.round(performance.now() - t0), errors };
     } catch (err) {
       errors.push(`${ep}: ${err?.message || err}`);
-      try { console.warn(`[BeanCounter] ${ep} session failed, trying next provider`, err); } catch (_) { /* ignore */ }
+      try { console.warn(`[BeanScanner] ${ep} session failed, trying next provider`, err); } catch (_) { /* ignore */ }
     }
   }
   throw new Error(`Could not initialize on-device inference. ${errors.join(' | ')}`);

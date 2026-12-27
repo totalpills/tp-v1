@@ -6,6 +6,7 @@ import {
   formatBytes, safeFilenamePart, debounce, truncate
 } from './utils/format.js';
 import { haptic } from './utils/haptics.js';
+import { APP_VERSION_LABEL } from './utils/version.js';
 import {
   CONFIDENCE_MIN, CONFIDENCE_MAX, CONFIDENCE_DEFAULT,
   visibleDetections, serializeRawDetections, deserializeRawDetections,
@@ -90,7 +91,7 @@ function broadcastDataChanged(reason = 'update') {
 function initCrossTabSync() {
   if (syncChannel || typeof BroadcastChannel !== 'function') return;
   try {
-    syncChannel = new BroadcastChannel('beancounter-sync');
+    syncChannel = new BroadcastChannel('beanscanner-sync');
     syncChannel.addEventListener('message', async (event) => {
       if (event?.data?.type !== 'data-changed' || !state.entered || state.locked) return;
       try {
@@ -103,7 +104,7 @@ function initCrossTabSync() {
     });
   } catch (_) { /* BroadcastChannel unavailable */ }
   if (typeof window !== 'undefined') {
-    window.addEventListener('beancounter:db-blocked', () => {
+    window.addEventListener('beanscanner:db-blocked', () => {
       toast('Another BeanScanner.ca tab needs to be closed or refreshed to finish a storage update.', 'warning', 6000);
     });
     document.addEventListener('visibilitychange', () => {
@@ -121,7 +122,7 @@ export function recordDiagnosticError(kind, err) {
   const entry = { at: new Date().toISOString(), kind: String(kind || 'error'), message: sanitized };
   state.diagnostics.push(entry);
   if (state.diagnostics.length > 20) state.diagnostics.shift();
-  try { console.error(`[BeanCounter:${entry.kind}]`, err); } catch (_) { /* ignore */ }
+  try { console.error(`[BeanScanner:${entry.kind}]`, err); } catch (_) { /* ignore */ }
   if (state.busy) {
     setBusy(null);
     if (state.tab === 'scan') updateEditorChrome();
@@ -137,6 +138,7 @@ function buildDiagnosticsReport() {
   const pwa = state.pwaState || {};
   const lines = [
     'BeanScanner.ca Diagnostics (local only – no photos or labels included)',
+    `Version: ${APP_VERSION_LABEL}`,
     `Timestamp: ${new Date().toISOString()}`,
     `Online: ${Boolean(pwa.online)}`,
     `Detector: ${d ? `${d.state} (${d.provider || 'none'}${d.useWorker ? ', worker' : ', main'})` : 'uninitialized'}`,
@@ -174,7 +176,7 @@ async function ensureTrayCanvas(tray) {
 
 function storedTheme() {
   try {
-    const t = localStorage.getItem('beancounter.theme');
+    const t = localStorage.getItem('beanscanner.theme');
     return t === 'light' ? 'light' : 'dark';
   } catch (_) { return 'dark'; }
 }
@@ -186,7 +188,7 @@ function applyTheme(theme, { persist = true } = {}) {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', state.theme === 'light' ? '#f8fafc' : '#0f1117');
   if (persist) {
-    try { localStorage.setItem('beancounter.theme', state.theme); } catch (_) { /* ignore */ }
+    try { localStorage.setItem('beanscanner.theme', state.theme); } catch (_) { /* ignore */ }
   }
   if (state.entered && !state.locked) {
     updateHeader();
@@ -544,10 +546,43 @@ async function saveCustomDrugFromField(structured) {
       doseValue: structured.doseValue || '',
       doseUnit: structured.doseUnit || 'mg'
     });
+    const fullLabel = String(structured.label || name).trim();
+    // Visual bridge: if a tray crop with embeddings is active, automatically bind its appearance
+    // to this custom medication in My Pills so future rescans recognize it offline.
+    const active = activeTray();
+    const identified = active?.identifiedPill;
+    const vecs = collectIdentifiedEmbeddings(identified);
+    let boundVisual = false;
+    if (identified && vecs.length) {
+      try {
+        const feat = identified.features || {};
+        await db.saveUserReference({
+          label: fullLabel,
+          genericName: name,
+          strength: structured.doseValue ? `${structured.doseValue} ${structured.doseUnit || 'mg'}` : '',
+          color: feat.primaryColor || '',
+          colors: feat.colors || [],
+          shape: feat.shape || '',
+          aspectRatio: feat.aspectRatio ?? null,
+          labColors: feat.labColors || [],
+          thumbnailBlob: identified.cropBlob instanceof Blob ? identified.cropBlob : null,
+          embeddings: vecs
+        });
+        await reloadReferences();
+        broadcastDataChanged('references');
+        boundVisual = true;
+      } catch (_) { /* non-fatal */ }
+    }
     await refreshData();
     broadcastDataChanged('custom-drugs');
     if (state.tab === 'settings') updateSettingsModelPanel();
-    toast(`Saved “${structured.label || name}” to custom medications.`, 'success');
+    if (boundVisual && active?.identifiedPill) rerankIdentified(active, { renderFull: true });
+    toast(
+      boundVisual
+        ? `Saved “${fullLabel}” to custom medications & My Pills.`
+        : `Saved “${fullLabel}” to custom medications.`,
+      'success'
+    );
   } catch (err) {
     toast(`Could not save custom medication: ${err?.message || err}`, 'error');
   }
@@ -632,7 +667,7 @@ function ensureReferences() {
             state.refThumbPack = await loadReferenceThumbnailPack(catalog.thumbnailPack);
             state.refThumbPackMime = catalog.thumbnailPack.mimeType || 'image/jpeg';
           } catch (packErr) {
-            console.warn('[BeanCounter] reference thumbnail pack unavailable', packErr);
+            console.warn('[BeanScanner] reference thumbnail pack unavailable', packErr);
           }
         }
       }
@@ -641,7 +676,7 @@ function ensureReferences() {
       await reloadReferences();
       return state.references;
     } catch (err) {
-      console.warn('[BeanCounter] reference catalog unavailable', err);
+      console.warn('[BeanScanner] reference catalog unavailable', err);
       state.referencesError = err?.name === 'ModelIntegrityError' ? err.message : null;
       state.references = [];
       return [];
@@ -849,7 +884,7 @@ async function persistActiveSessionNow() {
     try {
       await db.saveActiveSession(session);
     } catch (err) {
-      console.warn('[BeanCounter] active session autosave failed', err);
+      console.warn('[BeanScanner] active session autosave failed', err);
     }
   });
 }
@@ -1948,53 +1983,27 @@ async function identifyMultiplePills() {
   }
 }
 
-async function saveCurrentPillToPersonalLibrary() {
-  const active = activeTray();
-  const identified = active?.identifiedPill;
-  if (!active || !identified) return;
-  const labelInp = document.getElementById('identify-custom-label');
-  const impInp = document.getElementById('identify-custom-imprint');
-  const label = String(labelInp?.value || identified.confirmedLabel || '').trim();
-  const imprint = String(impInp?.value || '').trim();
-  if (!label) {
-    toast('Enter a medication label before saving to My Pills.', 'warning');
-    labelInp?.focus?.();
-    return;
-  }
-  const primaryVec = Array.isArray(identified.embeddings) && identified.embeddings.length ? identified.embeddings[0] : null;
-  if (!primaryVec || !primaryVec.length) {
-    toast('Identifier vector is not ready yet – wait for analysis or reload the identifier.', 'warning');
-    return;
-  }
-  try {
-    const feat = identified.features || {};
-    await db.saveUserReference({
-      label,
-      genericName: label,
-      imprint,
-      color: feat.primaryColor || '',
-      colors: feat.colors || [],
-      shape: feat.shape || '',
-      aspectRatio: feat.aspectRatio ?? null,
-      labColors: feat.labColors || [],
-      thumbnailBlob: identified.cropBlob instanceof Blob ? identified.cropBlob : null,
-      embedding: primaryVec
-    });
-    identified.confirmedLabel = label;
-    await reloadReferences();
-    broadcastDataChanged('references');
-    if (Array.isArray(identified.embeddings) && identified.embeddings.length) {
-      rerankIdentified(active, { renderFull: true });
-    } else {
-      renderIdentifyPanel();
+function collectIdentifiedEmbeddings(identified) {
+  if (!identified) return [];
+  const out = [];
+  if (Array.isArray(identified.faceEmbeddings) && identified.faceEmbeddings.length >= 2) {
+    for (const group of identified.faceEmbeddings.slice(0, 2)) {
+      if (Array.isArray(group) && group.length && group[0]?.length) out.push(group[0]);
     }
-    updateEditorChrome();
-    persistDebounced();
-    toast(`Saved “${truncate(label, 32)}” to your personal My Pills library.`, 'success');
-    haptic(20);
-  } catch (err) {
-    toast(`Could not save to My Pills: ${err?.message || err}`, 'error', 5000);
   }
+  if (!out.length && Array.isArray(identified.embeddings) && identified.embeddings.length && identified.embeddings[0]?.length) {
+    out.push(identified.embeddings[0]);
+  }
+  return out;
+}
+
+function syncScanLabelFromConfirmation(label) {
+  const clean = String(label || '').slice(0, 200).trim();
+  if (!clean) return;
+  state.editor.label = clean;
+  if (dom.labelInput && dom.labelInput.value !== clean) dom.labelInput.value = clean;
+  const preview = document.getElementById('details-preview');
+  if (preview) preview.textContent = truncate(clean, 28);
 }
 
 function clearIdentifySelection() {
@@ -2010,19 +2019,91 @@ function clearIdentifySelection() {
   persistDebounced();
 }
 
-function confirmMatch(label) {
+async function confirmMatch(label, matchMeta = null, { learn = true } = {}) {
   const active = activeTray();
-  if (!active || !active.identifiedPill) return;
-  active.identifiedPill.confirmedLabel = String(label || '').slice(0, 200).trim();
+  const identified = active?.identifiedPill;
+  if (!active || !identified) return;
+  const clean = String(label || '').slice(0, 200).trim();
+  identified.confirmedLabel = clean;
   const input = document.getElementById('identify-custom-label');
-  if (input) input.value = active.identifiedPill.confirmedLabel;
+  if (input) input.value = clean;
+
+  if (clean) {
+    syncScanLabelFromConfirmation(clean);
+  }
+
+  const impInp = document.getElementById('identify-custom-imprint');
+  const imprint = String(matchMeta?.imprint || impInp?.value || '').trim();
+  const isBeanMode = identified.catalogMode === 'beans';
+  const vecs = collectIdentifiedEmbeddings(identified);
+
+  if (learn && clean && !isBeanMode && vecs.length) {
+    try {
+      const feat = identified.features || {};
+      const saved = await db.saveUserReference({
+        label: clean,
+        genericName: matchMeta?.genericName || clean,
+        brandName: matchMeta?.brandName || '',
+        strength: matchMeta?.strength || '',
+        drugClass: matchMeta?.drugClass || '',
+        form: matchMeta?.form || '',
+        manufacturer: matchMeta?.manufacturer || '',
+        ndc: matchMeta?.ndc || '',
+        sizeMm: matchMeta?.sizeMm ?? null,
+        imprint,
+        color: feat.primaryColor || matchMeta?.color || '',
+        colors: feat.colors?.length ? feat.colors : (matchMeta?.colors || []),
+        shape: feat.shape || matchMeta?.shape || '',
+        aspectRatio: feat.aspectRatio ?? null,
+        labColors: feat.labColors || [],
+        thumbnailBlob: identified.cropBlob instanceof Blob ? identified.cropBlob : null,
+        embeddings: vecs
+      });
+      identified._lastLearnedRefId = saved.id;
+      identified._lastLearnedWasNew = !saved.merged;
+      await reloadReferences();
+      broadcastDataChanged('references');
+      if (Array.isArray(identified.embeddings) && identified.embeddings.length) {
+        rerankIdentified(active, { renderFull: true });
+      } else {
+        renderIdentifyPanel();
+      }
+      updateEditorChrome();
+      persistDebounced();
+      toast(
+        saved.merged
+          ? `Confirmed “${truncate(clean, 30)}” · refined in My Pills (×${saved.confirmCount}).`
+          : `Confirmed “${truncate(clean, 30)}” & saved to My Pills for future scans.`,
+        'success'
+      );
+      haptic(20);
+      return;
+    } catch (err) {
+      toast(`Label applied, but My Pills save failed: ${err?.message || err}`, 'warning', 4500);
+    }
+  }
+
   renderIdentifyPanel();
+  updateEditorChrome();
   persistDebounced();
   haptic(15);
 }
 
-function clearConfirmedLabel() {
-  confirmMatch('');
+async function clearConfirmedLabel() {
+  const active = activeTray();
+  const identified = active?.identifiedPill;
+  if (identified?._lastLearnedWasNew && identified?._lastLearnedRefId) {
+    try {
+      await db.deleteUserReference(identified._lastLearnedRefId);
+      await reloadReferences();
+      broadcastDataChanged('references');
+    } catch (_) { /* ignore */ }
+  }
+  if (identified) {
+    identified._lastLearnedRefId = null;
+    identified._lastLearnedWasNew = false;
+  }
+  await confirmMatch('', null, { learn: false });
 }
 
 function buildMatchListNodes(active, identified) {
@@ -2040,9 +2121,32 @@ function buildMatchListNodes(active, identified) {
   }
 
   const list = el('ol', { class: 'match-list', 'aria-label': 'Top suggested matches' });
+  // If a previously confirmed My Pills entry matches strongly and isn't confirmed on this scan yet,
+  // offer a 1-tap quick-apply banner so repeat scans take zero re-typing.
+  const topMatch = matches[0];
+  if (
+    topMatch &&
+    topMatch.source === 'user' &&
+    !identified.confirmedLabel &&
+    (Number(topMatch.percent) || Math.round((Number(topMatch.score) || 0) * 100)) >= 86
+  ) {
+    const topPct = Number.isFinite(topMatch.percent) ? topMatch.percent : Math.round((Number(topMatch.score) || 0) * 100);
+    nodes.push(el('div', { class: 'notice notice-info quick-confirm-banner', id: 'quick-confirm-banner' },
+      icon('sparkles', 15),
+      el('span', { text: `Recognized from My Pills (${topPct}%): ${topMatch.label}` }),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-sm',
+        id: 'btn-quick-apply-confirmed',
+        text: 'Use label',
+        on: { click: () => confirmMatch(topMatch.label, topMatch) }
+      })
+    ));
+  }
+
   for (const m of matches) {
     const confirmed = identified.confirmedLabel && identified.confirmedLabel.toLowerCase() === String(m.label).toLowerCase();
-    const pct = Math.round(clamp(Number(m.score) || 0, 0, 1) * 100);
+    const pct = Number.isFinite(m.percent) ? m.percent : Math.round(clamp(Number(m.score) || 0, 0, 1) * 100);
     const thumbSrc = refThumbUrlFor(m);
     const isWide = m.source !== 'user' && Boolean(m.thumbnail || m.thumbnailSlice);
     const showImprint = hasRealImprint(m.imprint);
@@ -2051,7 +2155,26 @@ function buildMatchListNodes(active, identified) {
     if (m.shape) traitParts.push(capitalizeWord(m.shape));
     if (m.sizeMm) traitParts.push(`${m.sizeMm} mm`);
 
-    const reasons = Array.isArray(m.reasons) ? m.reasons.slice(0, 3) : [];
+    // Compact Your Crop vs. Reference trait comparison chips
+    const checks = [];
+    const tc = m.traitChecks || {};
+    if (m.source === 'user') {
+      const n = Number(m.confirmCount) || 1;
+      checks.push({ cls: 'reason-saved', text: n > 1 ? `Saved pill · ×${n}` : 'Saved pill' });
+    }
+    if (tc.imprint === 'match') checks.push({ cls: 'reason-imprint', text: '✓ Imprint' });
+    else if (tc.imprint === 'fuzzy') checks.push({ cls: 'reason-imprint', text: '~ Imprint' });
+    if (tc.dualFace) checks.push({ cls: 'reason-imprint', text: '✓ Dual-face' });
+    if (tc.color === 'match') checks.push({ cls: 'reason-match', text: '✓ Color' });
+    else if (tc.color === 'diff') checks.push({ cls: 'reason-diff', text: '✗ Color' });
+    if (tc.shape === 'match') checks.push({ cls: 'reason-match', text: '✓ Shape' });
+    else if (tc.shape === 'diff') checks.push({ cls: 'reason-diff', text: '✗ Shape' });
+    if (!checks.length && Array.isArray(m.reasons)) {
+      for (const r of m.reasons.slice(0, 3)) {
+        checks.push({ cls: r === 'Saved pill' ? 'reason-saved' : (r === 'Imprint match' ? 'reason-imprint' : ''), text: r });
+      }
+    }
+
     const item = el('li', { class: `match-item ${confirmed ? 'confirmed' : ''} ${m.source === 'user' ? 'is-user-ref' : ''}`.trim() },
       el('div', { class: `match-thumb-wrap ${isWide ? 'match-thumb-wide' : ''}`.trim() },
         thumbSrc ? el('img', { class: 'match-thumb', src: thumbSrc, alt: '', loading: 'lazy' }) : icon('pill', 22)
@@ -2072,8 +2195,8 @@ function buildMatchListNodes(active, identified) {
           m.manufacturer ? el('span', { text: m.manufacturer }) : null,
           m.ndc ? el('span', { text: `NDC ${m.ndc}` }) : null
         ),
-        reasons.length ? el('div', { class: 'match-reasons' },
-          ...reasons.map((r) => el('span', { class: `reason-chip ${r === 'Saved pill' ? 'reason-saved' : r === 'Imprint match' ? 'reason-imprint' : ''}`.trim(), text: r }))
+        checks.length ? el('div', { class: 'match-reasons' },
+          ...checks.map((c) => el('span', { class: `reason-chip ${c.cls}`.trim(), text: c.text }))
         ) : null,
         el('div', { class: 'match-score-row' },
           el('div', { class: 'score-bar', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct), 'aria-label': 'Match score' },
@@ -2083,7 +2206,7 @@ function buildMatchListNodes(active, identified) {
         ),
         el('button', {
           type: 'button', class: `btn btn-sm ${confirmed ? 'btn-success' : 'btn-secondary'} confirm-match-btn`,
-          on: { click: () => confirmMatch(m.label) }
+          on: { click: () => confirmMatch(m.label, m) }
         }, icon(confirmed ? 'check' : 'plus', 15), el('span', { text: confirmed ? 'Confirmed' : 'Confirm this match' }))
       )
     );
@@ -2244,9 +2367,9 @@ function renderIdentifyPanel() {
   if (catalogMode === 'beans') {
     body.appendChild(el('div', { class: 'notice notice-info bean-mode-notice', id: 'bean-mode-notice' },
       icon('info', 15),
-      el('span', { text: 'Fun mode · Culinary bean matcher (100% offline — not for medications).' })
+      el('span', { text: 'Fun mode · Culinary bean matcher (100% offline – not for medications).' })
     ));
-    const beanFeats = extractBeanFeatures(identified._cropCanvas, identified.features);
+    const beanFeats = extractBeanFeatures(identified._cropCanvas, identified.features, { trayContext: active.trayContext });
     const beanRes = rankBeanMatches(beanFeats, { k: 5 });
     const traitTags = [];
     if (Number.isFinite(beanFeats.aspectRatio)) traitTags.push(`Aspect ${beanFeats.aspectRatio.toFixed(2)}:1`);
@@ -2403,14 +2526,11 @@ function renderIdentifyPanel() {
   const form = el('form', { class: 'identify-form', on: { submit: (ev) => { ev.preventDefault(); confirmMatch(customDrugField.getValue()); } } },
     customDrugField.root,
     el('div', { class: 'identify-personal-row' },
-      el('button', { type: 'submit', class: 'btn btn-primary btn-sm', text: 'Use label' }),
       el('input', { type: 'text', id: imprintId, class: 'input', maxlength: '120', placeholder: 'Imprint (optional, e.g., L 10)', autocomplete: 'off', 'aria-label': 'Optional pill imprint' }),
       el('button', {
-        type: 'button', class: 'btn btn-secondary btn-sm', id: 'identify-save-personal',
-        disabled: !canSavePersonal,
-        title: canSavePersonal ? 'Save this pill photo vector to your local My Pills library for future scans' : 'Run identification first to capture an embedding',
-        on: { click: () => saveCurrentPillToPersonalLibrary() }
-      }, icon('save', 15), el('span', { text: 'Save to My Pills library' }))
+        type: 'submit', class: 'btn btn-primary btn-sm', id: 'identify-save-personal',
+        title: canSavePersonal ? 'Confirm label and save this pill appearance to My Pills for future scans' : 'Confirm medication label for this scan'
+      }, icon('check', 15), el('span', { text: canSavePersonal ? 'Confirm & remember' : 'Confirm label' }))
     ),
     el('label', { class: 'field', for: notesId },
       el('span', { class: 'field-label', text: 'Notes for this pill' }),
@@ -3451,7 +3571,7 @@ async function enterApp() {
         const session = await db.getActiveSession();
         if (session) await restoreEditorFromSession(session);
       } catch (err) {
-        console.warn('[BeanCounter] could not restore active session', err);
+        console.warn('[BeanScanner] could not restore active session', err);
       }
     }
 
@@ -3463,7 +3583,7 @@ async function enterApp() {
           setTimeout(() => toast(`Cleaned up full-resolution photos from ${res.purged} older scan${res.purged === 1 ? '' : 's'}. Counts and stats were kept.`, 'info', 5000), 700);
         }
       } catch (err) {
-        console.warn('[BeanCounter] retention cleanup failed', err);
+        console.warn('[BeanScanner] retention cleanup failed', err);
       }
     }
 
@@ -3481,7 +3601,7 @@ async function enterApp() {
       if (state.tab === 'settings') updateSettingsModelPanel();
     });
   } catch (err) {
-    console.error('[BeanCounter] boot failed', err);
+    console.error('[BeanScanner] boot failed', err);
     renderFatalError(err);
   } finally {
     state.entering = false;
@@ -3506,7 +3626,7 @@ export async function boot() {
   } catch (err) {
     state.pinRecord = { enabled: false };
     state.vaultRecord = { enabled: false };
-    console.warn('[BeanCounter] could not read lock settings', err);
+    console.warn('[BeanScanner] could not read lock settings', err);
   }
   if (state.vaultRecord.enabled && !db.isVaultUnlocked()) {
     state.locked = true;

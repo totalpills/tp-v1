@@ -1,18 +1,18 @@
 /*
- * BeanCounter service worker.
+ * BeanScanner.ca service worker.
  *
  * The build writes sw-manifest.json (version + every emitted file, including
  * ORT WASM, ONNX models, reference catalog and icons). Install precaches the
  * whole app so the first successful load is the last time the network is
  * needed. Navigations are network-first with a cached index.html fallback;
- * everything else same-origin is cache-first. Only caches owned by BeanCounter
+ * everything else same-origin is cache-first. Only caches owned by BeanScanner.ca
  * are ever touched.
  */
 'use strict';
 
-const PREFIX = 'beancounter-';
+const PREFIX = 'beanscanner-';
 const FALLBACK_VERSION = 'dev';
-const BUILD_VERSION = '__BEANCOUNTER_SW_VERSION__';
+const BUILD_VERSION = '__BEANSCANNER_SW_VERSION__';
 const ACTIVE_VERSION = BUILD_VERSION.startsWith('__') ? FALLBACK_VERSION : BUILD_VERSION;
 const FALLBACK_SHELL = [
   './',
@@ -74,7 +74,7 @@ async function precacheBatch(cache, entries, failures) {
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
         if (err && err.name === 'QuotaExceededError') {
-          console.warn('[BeanCounter SW] storage quota exceeded while caching', entry);
+          console.warn('[BeanScanner SW] storage quota exceeded while caching', entry);
         }
         failures.push(`${entry}: ${msg}`);
       }
@@ -99,8 +99,8 @@ async function precache() {
 
   if (failures.length) {
     const critical = failures.some((f) => f.startsWith('./index.html') || f.includes('sw.js'));
-    console.warn('[BeanCounter SW] precache issues:', failures);
-    if (critical) throw new Error('BeanCounter precache failed for core files');
+    console.warn('[BeanScanner SW] precache issues:', failures);
+    if (critical) throw new Error('BeanScanner.ca precache failed for core files');
   }
   return { version, total: files.length, failed: failures.length };
 }
@@ -115,7 +115,7 @@ self.addEventListener('install', (event) => {
         await self.skipWaiting();
       }
     } catch (err) {
-      console.error('[BeanCounter SW] install failed', err);
+      console.error('[BeanScanner SW] install failed', err);
       throw err;
     }
   })());

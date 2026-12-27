@@ -1,6 +1,7 @@
 import { el, icon, iconButton, clear, mount } from '../utils/dom.js';
 import { formatBytes, localDateKey } from '../utils/format.js';
 import { DOSE_UNITS, formatDrugLabel } from '../utils/drug-catalog.js';
+import { APP_VERSION_LABEL } from '../utils/version.js';
 
 function capitalizeWord(s) {
   const text = String(s || '').trim();
@@ -624,7 +625,7 @@ export function buildSettingsView(ctx) {
     el('p', { class: 'field-help', text: 'Verify & rebuild stats recalculates totals directly from saved scans. Reset stats keeps scans/photos. Clear all local data wipes scans, stats, settings, references, active session, and (optionally) cached app/model files.' })
   ));
 
-  section.appendChild(panel('About BeanScanner.ca', 'v1.0.0 · offline-first PWA',
+  section.appendChild(panel('About BeanScanner.ca', `${APP_VERSION_LABEL} · offline-first PWA`,
     el('div', { class: 'about-copy' },
       el('p', null, el('strong', { text: 'Medical disclaimer: ' }), 'BeanScanner.ca is a counting and decision-support tool, not a medical device. It does not verify medication. Always check the imprint and appearance of a pill and consult a pharmacist or prescriber when unsure.'),
       el('p', null, el('strong', { text: 'Privacy: ' }), 'Photos, crops, counts, labels and stats stay in this browser. Nothing is uploaded, synced or sent to any server.'),

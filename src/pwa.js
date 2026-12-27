@@ -177,7 +177,7 @@ export function createPwa(onChange = () => {}) {
       }
       if (typeof caches !== 'undefined') {
         const keys = await caches.keys();
-        await Promise.all(keys.filter((k) => k.startsWith('beancounter-')).map((k) => caches.delete(k)));
+        await Promise.all(keys.filter((k) => k.startsWith('beanscanner-')).map((k) => caches.delete(k)));
       }
     } catch (_) { /* ignore */ }
   }

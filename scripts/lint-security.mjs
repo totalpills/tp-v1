@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Static security & syntax check for BeanCounter (zero external dependencies).
+// Static security & syntax check for BeanScanner.ca (zero external dependencies).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

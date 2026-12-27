@@ -5,8 +5,8 @@
  */
 import { bytesToBase64, base64ToBytes } from './vault.js';
 
-const PRF_HKDF_INFO = 'beancounter:vault-prf-wrap:v1';
-const WRAP_AAD = 'beancounter:passkey-wrap:v1';
+const PRF_HKDF_INFO = 'beanscanner:vault-prf-wrap:v1';
+const WRAP_AAD = 'beanscanner:passkey-wrap:v1';
 
 function requireSubtle() {
   const subtle = globalThis.crypto && globalThis.crypto.subtle;
@@ -89,7 +89,7 @@ export async function unwrapVaultKeyBytesWithPrf(wrappedMeta, prfSecretBytes, pr
   }
 }
 
-export async function createPasskeyVaultWrap(rawVaultKeyBytes, { rpName = 'BeanCounter' } = {}) {
+export async function createPasskeyVaultWrap(rawVaultKeyBytes, { rpName = 'BeanScanner.ca' } = {}) {
   if (!isWebAuthnPrfSupported()) {
     throw new Error('Passkey PRF unlock requires HTTPS (or localhost) and a compatible browser.');
   }
@@ -101,7 +101,7 @@ export async function createPasskeyVaultWrap(rawVaultKeyBytes, { rpName = 'BeanC
     publicKey: {
       challenge,
       rp: { name: rpName, id: location.hostname },
-      user: { id: userId, name: 'local-vault', displayName: 'BeanCounter Local Vault' },
+      user: { id: userId, name: 'local-vault', displayName: 'BeanScanner.ca Local Vault' },
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 },
         { type: 'public-key', alg: -257 }

@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -81,13 +82,41 @@ function computeTrustedIntegrity() {
   return { modelManifestSha256, modelManifestBytes, ortFiles, references, imprintIndex };
 }
 
+function resolveAppVersionInfo() {
+  let version = '0.0.0';
+  try {
+    const pkg = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8'));
+    if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+      version = pkg.version.trim();
+    }
+  } catch (_) { /* ignore */ }
+
+  let build = '';
+  const ghSha = String(process.env.GITHUB_SHA || '').trim();
+  if (ghSha) {
+    build = ghSha.slice(0, 7);
+  } else {
+    try {
+      build = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    } catch (_) { /* git unavailable */ }
+  }
+  if (!build) {
+    const iso = new Date().toISOString();
+    build = `${iso.slice(0, 10).replace(/-/g, '')}-${iso.slice(11, 16).replace(':', '')}`;
+  }
+  return { version, build };
+}
+
 function integrityPlugin() {
   return {
-    name: 'beancounter-integrity',
+    name: 'beanscanner-integrity',
     config() {
+      const { version, build } = resolveAppVersionInfo();
       return {
         define: {
-          __TRUSTED_INTEGRITY__: JSON.stringify(computeTrustedIntegrity())
+          __TRUSTED_INTEGRITY__: JSON.stringify(computeTrustedIntegrity()),
+          __APP_VERSION__: JSON.stringify(version),
+          __APP_BUILD__: JSON.stringify(build)
         }
       };
     }
@@ -115,7 +144,7 @@ const DEFAULT_SITE_URL = 'https://beanscanner.ca/';
 function seoPlugin() {
   const siteUrl = normalizeSiteUrl(process.env.VITE_SITE_URL || DEFAULT_SITE_URL);
   return {
-    name: 'beancounter-seo',
+    name: 'beanscanner-seo',
     transformIndexHtml: {
       order: 'pre',
       handler(html, ctx) {
@@ -126,10 +155,12 @@ function seoPlugin() {
         const safeUrl = escapeHtmlAttr(siteUrl);
         const imageUrl = `${siteUrl}icons/icon-512.png`;
         out = out.replaceAll('content="./icons/icon-512.png"', `content="${escapeHtmlAttr(imageUrl)}"`);
+        const { version } = resolveAppVersionInfo();
         const jsonLd = JSON.stringify({
           '@context': 'https://schema.org',
           '@type': 'WebApplication',
           name: 'BeanScanner.ca',
+          softwareVersion: version,
           description: 'BeanScanner.ca counts pills from a photo and offers decision-support pill identification entirely on your device. Offline-first, private, zero cloud uploads.',
           url: siteUrl,
           image: imageUrl,
@@ -180,7 +211,7 @@ function seoPlugin() {
 
 function cspPlugin() {
   return {
-    name: 'beancounter-csp',
+    name: 'beanscanner-csp',
     transformIndexHtml: {
       order: 'pre',
       handler(html, ctx) {
@@ -207,7 +238,7 @@ async function walk(dir, root = dir) {
 
 function swManifestPlugin() {
   return {
-    name: 'beancounter-sw-manifest',
+    name: 'beanscanner-sw-manifest',
     apply: 'build',
     async closeBundle() {
       const dist = path.resolve('dist');
@@ -226,8 +257,8 @@ function swManifestPlugin() {
       const swPath = path.join(dist, 'sw.js');
       try {
         const swText = await fs.readFile(swPath, 'utf8');
-        if (swText.includes('__BEANCOUNTER_SW_VERSION__')) {
-          await fs.writeFile(swPath, swText.replaceAll('__BEANCOUNTER_SW_VERSION__', version), 'utf8');
+        if (swText.includes('__BEANSCANNER_SW_VERSION__')) {
+          await fs.writeFile(swPath, swText.replaceAll('__BEANSCANNER_SW_VERSION__', version), 'utf8');
         }
       } catch (_) { /* ignore if sw.js absent */ }
       const manifest = {

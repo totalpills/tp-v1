@@ -302,19 +302,66 @@ export function computeOutliers(visible, colorSampler = null, trayMetrics = null
   let colorThreshold = 0;
   if (colorSampler) {
     const colors = visible.map((d) => colorSampler(d));
-    const valid = colors.filter(Boolean);
+    const valid = [];
+    for (let i = 0; i < visible.length; i++) {
+      if (colors[i]) valid.push({ idx: i, id: visible[i].id, rgb: colors[i] });
+    }
     if (valid.length >= 3) {
-      const med = [0, 1, 2].map((c) => median(valid.map((v) => v[c])));
-      const dists = colors.map((c) => {
-        if (!c) return null;
-        return Math.hypot(c[0] - med[0], c[1] - med[1], c[2] - med[2]);
-      });
-      const validDists = dists.filter((v) => v !== null);
-      const distMed = median(validDists);
-      const distMad = median(validDists.map((v) => Math.abs(v - distMed)));
-      colorThreshold = Math.max(52, distMed + 3 * 1.4826 * distMad);
-      for (let i = 0; i < visible.length; i++) {
-        if (dists[i] !== null && dists[i] > colorThreshold) flagged.add(visible[i].id);
+      const rgbDist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      const med = [0, 1, 2].map((c) => median(valid.map((v) => v.rgb[c])));
+
+      // Check whether the tray is bimodal/multi-modal (e.g., intentional 2-drug tray
+      // with two well-populated pill groups) vs. a single dominant medication with a
+      // stray foreign pill. Only split into 2 clusters when both clusters have >= 3 pills
+      // (and >= 20% of the tray) and are genuinely distinct in RGB (>= 55).
+      let clusters = [{ center: med, items: valid }];
+      if (valid.length >= 8) {
+        let seedA = valid[0].rgb;
+        let maxD = -1;
+        for (const v of valid) {
+          const d = rgbDist(v.rgb, med);
+          if (d > maxD) { maxD = d; seedA = v.rgb; }
+        }
+        let seedB = valid[0].rgb;
+        let maxPair = -1;
+        for (const v of valid) {
+          const d = rgbDist(v.rgb, seedA);
+          if (d > maxPair) { maxPair = d; seedB = v.rgb; }
+        }
+        if (maxPair >= 65) {
+          let cA = seedA.slice();
+          let cB = seedB.slice();
+          let gA = [];
+          let gB = [];
+          for (let iter = 0; iter < 5; iter++) {
+            gA = []; gB = [];
+            for (const v of valid) {
+              if (rgbDist(v.rgb, cA) <= rgbDist(v.rgb, cB)) gA.push(v);
+              else gB.push(v);
+            }
+            if (!gA.length || !gB.length) break;
+            cA = [0, 1, 2].map((c) => median(gA.map((v) => v.rgb[c])));
+            cB = [0, 1, 2].map((c) => median(gB.map((v) => v.rgb[c])));
+          }
+          const minCluster = Math.max(3, Math.floor(valid.length * 0.2));
+          if (gA.length >= minCluster && gB.length >= minCluster && rgbDist(cA, cB) >= 55) {
+            clusters = [
+              { center: cA, items: gA },
+              { center: cB, items: gB }
+            ];
+          }
+        }
+      }
+
+      for (const cl of clusters) {
+        const dists = cl.items.map((v) => rgbDist(v.rgb, cl.center));
+        const distMed = median(dists);
+        const distMad = median(dists.map((v) => Math.abs(v - distMed)));
+        const thr = Math.max(52, distMed + 3 * 1.4826 * distMad);
+        if (thr > colorThreshold) colorThreshold = thr;
+        for (let i = 0; i < cl.items.length; i++) {
+          if (dists[i] > thr) flagged.add(cl.items[i].id);
+        }
       }
     }
   }

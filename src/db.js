@@ -23,7 +23,7 @@ export {
   isWebAuthnPrfSupported
 };
 
-export const DB_NAME = 'beancounter';
+export const DB_NAME = 'beanscanner';
 export const DB_VERSION = 1;
 export const BACKUP_SCHEMA_VERSION = 1;
 export const STORE_NAMES = ['scans', 'stats', 'activeSession', 'settings', 'references'];
@@ -62,7 +62,7 @@ export function openDb() {
       blocked() {
         try {
           if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-            window.dispatchEvent(new CustomEvent('beancounter:db-blocked'));
+            window.dispatchEvent(new CustomEvent('beanscanner:db-blocked'));
           }
         } catch (_) { /* ignore */ }
       },
@@ -750,37 +750,125 @@ export async function seedReferences(payload) {
   return payload.entries.length;
 }
 
+function normalizeVec(vec) {
+  let sum = 0;
+  for (let i = 0; i < vec.length; i++) sum += vec[i] * vec[i];
+  const norm = Math.sqrt(sum) || 1;
+  const out = new Float32Array(vec.length);
+  for (let i = 0; i < vec.length; i++) out[i] = vec[i] / norm;
+  return out;
+}
+
+function vecCos(a, b) {
+  const n = Math.min(a.length, b.length);
+  let dot = 0;
+  for (let i = 0; i < n; i++) dot += a[i] * b[i];
+  return dot;
+}
+
+function mergePrototypeEmbeddings(existingList, incomingList, maxPrototypes = 3) {
+  const protos = [];
+  for (const v of existingList || []) {
+    const dec = decodeEmbedding(v);
+    if (dec.length) protos.push(normalizeVec(dec));
+  }
+  for (const v of incomingList || []) {
+    const dec = decodeEmbedding(v);
+    if (!dec.length) continue;
+    const normNew = normalizeVec(dec);
+    let bestIdx = -1;
+    let bestSim = -1;
+    for (let i = 0; i < protos.length; i++) {
+      if (protos[i].length !== normNew.length) continue;
+      const s = vecCos(protos[i], normNew);
+      if (s > bestSim) { bestSim = s; bestIdx = i; }
+    }
+    if (bestIdx >= 0 && bestSim >= 0.94) {
+      // Blend very similar angle/lighting prototype in place to keep prototype bank diverse.
+      const blended = new Float32Array(normNew.length);
+      for (let i = 0; i < normNew.length; i++) {
+        blended[i] = protos[bestIdx][i] * 0.7 + normNew[i] * 0.3;
+      }
+      protos[bestIdx] = normalizeVec(blended);
+    } else if (protos.length < maxPrototypes) {
+      protos.push(normNew);
+    } else {
+      protos.shift();
+      protos.push(normNew);
+    }
+  }
+  return protos;
+}
+
 export async function saveUserReference(entry) {
   if (!entry || !String(entry.label || '').trim()) throw new Error('A medication label is required.');
-  const embedding = decodeEmbedding(entry);
-  if (!embedding.length) throw new Error('Could not save pill without an embedding vector.');
+  const incomingVecs = [];
+  if (Array.isArray(entry.embeddings) && entry.embeddings.length) {
+    for (const raw of entry.embeddings) {
+      const dec = decodeEmbedding(raw);
+      if (dec.length) incomingVecs.push(dec);
+    }
+  }
+  if (!incomingVecs.length) {
+    const single = decodeEmbedding(entry);
+    if (single.length) incomingVecs.push(single);
+  }
+  if (!incomingVecs.length) throw new Error('Could not save pill without an embedding vector.');
+
   const db = await openDb();
+  const cleanLabel = String(entry.label || '').trim().slice(0, 200);
+  const labelKey = cleanLabel.toLowerCase();
+
+  // Incremental upsert: merge into an existing personal reference with the same label
+  // instead of creating duplicate rows on repeated confirmations.
+  let existing = null;
+  if (entry.id) {
+    const byId = await db.get('references', entry.id);
+    if (byId && byId.source === 'user') existing = byId;
+  }
+  if (!existing) {
+    const all = await db.getAll('references');
+    existing = all.find((r) => r && r.source === 'user' && String(r.label || '').trim().toLowerCase() === labelKey) || null;
+  }
+
+  const existingVecs = existing
+    ? (Array.isArray(existing.embeddings) && existing.embeddings.length ? existing.embeddings : (existing.embedding ? [existing.embedding] : []))
+    : [];
+  const mergedEmbeddings = mergePrototypeEmbeddings(existingVecs, incomingVecs, 3);
+  const primaryEmbedding = mergedEmbeddings[0] || normalizeVec(incomingVecs[0]);
+
   const colors = Array.isArray(entry.colors)
     ? entry.colors.map((c) => String(c).toLowerCase()).filter(Boolean).slice(0, 3)
-    : (entry.color ? [String(entry.color).toLowerCase()] : []);
+    : (entry.color ? [String(entry.color).toLowerCase()] : (existing?.colors || []));
+  const now = new Date().toISOString();
   const record = {
-    id: entry.id || uid('user_ref'),
+    id: existing?.id || entry.id || uid('user_ref'),
     source: 'user',
-    createdAt: entry.createdAt || new Date().toISOString(),
-    ndc: String(entry.ndc || '').slice(0, 40),
-    label: String(entry.label || '').trim().slice(0, 200),
-    genericName: String(entry.genericName || '').trim().slice(0, 120),
-    brandName: String(entry.brandName || '').trim().slice(0, 120),
-    strength: String(entry.strength || '').trim().slice(0, 60),
-    imprint: String(entry.imprint || '').trim().slice(0, 300),
-    manufacturer: '',
-    color: String(entry.color || colors[0] || '').trim().slice(0, 60),
+    createdAt: existing?.createdAt || entry.createdAt || now,
+    updatedAt: now,
+    confirmCount: existing ? (Number(existing.confirmCount) || 1) + 1 : 1,
+    ndc: String(entry.ndc || existing?.ndc || '').slice(0, 40),
+    label: cleanLabel,
+    genericName: String(entry.genericName || existing?.genericName || cleanLabel).trim().slice(0, 120),
+    brandName: String(entry.brandName || existing?.brandName || '').trim().slice(0, 120),
+    strength: String(entry.strength || existing?.strength || '').trim().slice(0, 60),
+    drugClass: String(entry.drugClass || existing?.drugClass || '').trim().slice(0, 80),
+    form: String(entry.form || existing?.form || '').trim().slice(0, 60),
+    imprint: String(entry.imprint || existing?.imprint || '').trim().slice(0, 300),
+    manufacturer: String(entry.manufacturer || existing?.manufacturer || '').trim().slice(0, 120),
+    color: String(entry.color || colors[0] || existing?.color || '').trim().slice(0, 60),
     colors,
-    shape: String(entry.shape || '').trim().slice(0, 40),
-    sizeMm: null,
-    aspectRatio: Number.isFinite(Number(entry.aspectRatio)) ? Number(entry.aspectRatio) : null,
-    labColors: Array.isArray(entry.labColors) ? entry.labColors.slice(0, 2) : [],
+    shape: String(entry.shape || existing?.shape || '').trim().slice(0, 40),
+    sizeMm: Number.isFinite(Number(entry.sizeMm)) ? Number(entry.sizeMm) : (existing?.sizeMm ?? null),
+    aspectRatio: Number.isFinite(Number(entry.aspectRatio)) ? Number(entry.aspectRatio) : (existing?.aspectRatio ?? null),
+    labColors: Array.isArray(entry.labColors) && entry.labColors.length ? entry.labColors.slice(0, 2) : (existing?.labColors || []),
     thumbnail: '',
-    thumbnailBlob: entry.thumbnailBlob instanceof Blob ? entry.thumbnailBlob : null,
-    embedding
+    thumbnailBlob: entry.thumbnailBlob instanceof Blob ? entry.thumbnailBlob : (existing?.thumbnailBlob || null),
+    embedding: primaryEmbedding,
+    embeddings: mergedEmbeddings
   };
   await db.put('references', record);
-  return record;
+  return { ...record, merged: Boolean(existing) };
 }
 
 export async function getUserReferences() {
@@ -941,7 +1029,7 @@ export async function enrollVaultPasskey(passphrase) {
   if (!record.enabled) throw new Error('Enable the encrypted vault before adding a passkey.');
   const tmpKey = await deriveVaultKey(passphrase, record.salt, record.iterations || VAULT_ITERATIONS, { extractable: true });
   const check = await decryptEnvelope(tmpKey, 'vault:verifier', record.verifier);
-  if (!check || check.ok !== true || check.app !== 'BeanCounter') {
+  if (!check || check.ok !== true || check.app !== 'BeanScanner.ca') {
     throw new Error('Incorrect vault passphrase.');
   }
   const rawBuf = await globalThis.crypto.subtle.exportKey('raw', tmpKey);
@@ -973,7 +1061,7 @@ export async function unlockVaultWithPasskey() {
   try {
     const key = await unlockVaultKeyWithPasskeyMeta(record.passkey);
     const check = await decryptEnvelope(key, 'vault:verifier', record.verifier);
-    if (!check || check.ok !== true || check.app !== 'BeanCounter') {
+    if (!check || check.ok !== true || check.app !== 'BeanScanner.ca') {
       throw new Error('Passkey could not verify this vault.');
     }
     setActiveVaultKey(key);
@@ -1000,7 +1088,7 @@ export async function enableVault(passphrase, options = {}) {
   const iterations = Number(options.iterations) || VAULT_ITERATIONS;
   const salt = randomSaltHex(16);
   const key = await deriveVaultKey(passphrase, salt, iterations);
-  const verifier = await encryptEnvelope(key, 'vault:verifier', { ok: true, app: 'BeanCounter' });
+  const verifier = await encryptEnvelope(key, 'vault:verifier', { ok: true, app: 'BeanScanner.ca' });
 
   const db = await openDb();
   const [rawScans, rawStats, rawSession, rawCustomDrugs, rawCycle] = await Promise.all([
@@ -1066,7 +1154,7 @@ export async function unlockVault(passphrase, options = {}) {
   try {
     const key = await deriveVaultKey(passphrase, record.salt, record.iterations || VAULT_ITERATIONS);
     const check = await decryptEnvelope(key, 'vault:verifier', record.verifier);
-    if (!check || check.ok !== true || check.app !== 'BeanCounter') {
+    if (!check || check.ok !== true || check.app !== 'BeanScanner.ca') {
       throw new Error('Invalid verifier.');
     }
     setActiveVaultKey(key);
@@ -1104,7 +1192,7 @@ export async function changeVaultPassphrase(currentPassphrase, newPassphrase, op
   const iterations = Number(options.iterations) || VAULT_ITERATIONS;
   const salt = randomSaltHex(16);
   const newKey = await deriveVaultKey(newPassphrase, salt, iterations);
-  const verifier = await encryptEnvelope(newKey, 'vault:verifier', { ok: true, app: 'BeanCounter' });
+  const verifier = await encryptEnvelope(newKey, 'vault:verifier', { ok: true, app: 'BeanScanner.ca' });
 
   const db = await openDb();
   const [rawScans, rawStats, rawSession, rawCustomDrugs, rawCycle] = await Promise.all([
@@ -1259,7 +1347,7 @@ export async function buildBackup() {
   }));
   return {
     schemaVersion: BACKUP_SCHEMA_VERSION,
-    app: 'BeanCounter',
+    app: 'BeanScanner.ca',
     exportedAt: new Date().toISOString(),
     note: 'Metadata backup only – photos, thumbnails and crops are not embedded.',
     stats: {
@@ -1544,7 +1632,7 @@ function sanitizeStats(raw) {
 export function validateBackup(data) {
   if (!isPlainObject(data)) throw new BackupValidationError('Backup file must contain a JSON object.');
   assertNoDangerousKeys(data, 'backup', 0);
-  if (data.app !== undefined && data.app !== 'BeanCounter' && data.app !== 'BeanScanner.ca') throw new BackupValidationError('This file is not a BeanScanner.ca backup.');
+  if (data.app !== undefined && data.app !== 'BeanScanner.ca') throw new BackupValidationError('This file is not a BeanScanner.ca backup.');
   if (data.schemaVersion !== BACKUP_SCHEMA_VERSION) throw new BackupValidationError(`Unsupported backup version (expected ${BACKUP_SCHEMA_VERSION}).`);
   if (!Array.isArray(data.scans)) throw new BackupValidationError('Backup is missing a scans array.');
   if (data.scans.length > 2000) throw new BackupValidationError('Backup contains too many scans (max 2000).');
@@ -1565,7 +1653,7 @@ export function validateBackup(data) {
     }
     return clean;
   });
-  return { schemaVersion: BACKUP_SCHEMA_VERSION, app: 'BeanCounter', stats, scans };
+  return { schemaVersion: BACKUP_SCHEMA_VERSION, app: 'BeanScanner.ca', stats, scans };
 }
 
 /** Import validated metadata. mode='replace' wipes scans/stats first; 'merge' skips existing ids. */
@@ -1625,7 +1713,7 @@ export async function clearAllData({ includeCaches = false, includeLocalStorage 
   await tx.done;
 
   if (includeLocalStorage && typeof localStorage !== 'undefined') {
-    for (const key of ['beancounter.theme', 'beancounter.install-dismissed']) {
+    for (const key of ['beanscanner.theme', 'beanscanner.install-dismissed']) {
       try { localStorage.removeItem(key); } catch (_) { /* ignore */ }
     }
   }
@@ -1633,7 +1721,7 @@ export async function clearAllData({ includeCaches = false, includeLocalStorage 
   if (includeCaches && typeof caches !== 'undefined') {
     const keys = await caches.keys();
     for (const key of keys) {
-      if (key.startsWith('beancounter-')) {
+      if (key.startsWith('beanscanner-')) {
         if (await caches.delete(key)) clearedCaches += 1;
       }
     }

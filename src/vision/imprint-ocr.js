@@ -316,14 +316,39 @@ function decodeMaskLines(mask, w, h) {
   return { tokens, score: charCount ? scoreSum / charCount : 0 };
 }
 
+function rotateMask90(mask, w, h) {
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      out[x * h + (h - 1 - y)] = mask[row + x];
+    }
+  }
+  return { mask: out, w: h, h: w };
+}
+
+function decodeMultiAngle(mask, width, height) {
+  let best = decodeMaskLines(mask, width, height);
+  let cur = { mask, w: width, h: height };
+  for (let r = 1; r < 4; r++) {
+    cur = rotateMask90(cur.mask, cur.w, cur.h);
+    const cand = decodeMaskLines(cur.mask, cur.w, cur.h);
+    if (cand.score > best.score || (cand.score === best.score && cand.tokens.length > best.tokens.length)) {
+      best = cand;
+    }
+  }
+  return best;
+}
+
 /**
  * Lightweight on-device imprint reader running on a cropped pill RGBA image.
- * Checks both dark-on-light (printed ink) and light-on-dark (debossed highlight) polarities.
+ * Checks both dark-on-light (printed ink) and light-on-dark (debossed highlight)
+ * polarities across 0°/90°/180°/270° orientations.
  */
 export function recognizeImprintFromRgba(rgba, width, height) {
   const relief = enhanceImprintReliefRgba(rgba, width, height);
-  const dark = decodeMaskLines(relief.darkMask, width, height);
-  const light = decodeMaskLines(relief.lightMask, width, height);
+  const dark = decodeMultiAngle(relief.darkMask, width, height);
+  const light = decodeMultiAngle(relief.lightMask, width, height);
   const best = (dark.score > light.score || (dark.score === light.score && dark.tokens.length >= light.tokens.length))
     ? dark
     : light;

@@ -24,7 +24,7 @@ if (typeof window !== 'undefined') {
 }
 
 boot().catch((err) => {
-  console.error('[BeanCounter] unexpected boot error', err);
+  console.error('[BeanScanner] unexpected boot error', err);
   const root = document.getElementById('app');
   if (root) {
     root.textContent = '';

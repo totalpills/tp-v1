@@ -3,6 +3,7 @@
  * Runs 100% locally using CIE-LAB color, aspect ratio, mottling, eye-spot,
  * crease, and gloss signals from the pill crop (no extra model download).
  */
+import { applyWhiteBalanceRgb } from './pill-features.js';
 
 function srgbToLinear(c) {
   const v = c / 255;
@@ -337,7 +338,7 @@ export const BEAN_CATALOG = Object.freeze([
     hasCrease: false,
     glossy: true,
     swatch: '#e84a7f',
-    note: 'High-chroma glossy sugar shell — definitely not a legume or a tablet!'
+    note: 'High-chroma glossy sugar shell – definitely not a legume or a tablet!'
   }
 ]);
 
@@ -354,7 +355,8 @@ function deltaE(a, b) {
 }
 
 /** Extract culinary bean visual traits from an optional crop canvas and pill features. */
-export function extractBeanFeatures(cropCanvas, pillFeatures = null) {
+export function extractBeanFeatures(cropCanvas, pillFeatures = null, options = {}) {
+  const wbGains = options?.trayContext?.wbGains || null;
   let meanLab = null;
   if (Array.isArray(pillFeatures?.labColors) && pillFeatures.labColors.length) {
     const first = pillFeatures.labColors[0];
@@ -394,7 +396,10 @@ export function extractBeanFeatures(cropCanvas, pillFeatures = null) {
 
         for (let i = 0; i < cw * ch; i += step) {
           const p = i * 4;
-          const [L, a, b] = rgbToLab(data[p], data[p + 1], data[p + 2]);
+          const [rr, gg, bb] = wbGains
+            ? applyWhiteBalanceRgb(data[p], data[p + 1], data[p + 2], wbGains)
+            : [data[p], data[p + 1], data[p + 2]];
+          const [L, a, b] = rgbToLab(rr, gg, bb);
           const chroma = Math.hypot(a, b);
           lumas.push(L);
           sumL += L;

@@ -64,9 +64,61 @@ export function decodeEmbedding(entry) {
   return new Float32Array(0);
 }
 
+/** Decode one or more embedding vectors (supports multi-prototype `embeddings` on user refs). */
+export function decodeAllEmbeddings(entry) {
+  const out = [];
+  if (!entry) return out;
+  if (Array.isArray(entry.embeddings) && entry.embeddings.length) {
+    for (const raw of entry.embeddings) {
+      const vec = decodeEmbedding(raw);
+      if (vec && vec.length) out.push(vec);
+    }
+  }
+  if (!out.length) {
+    const single = decodeEmbedding(entry);
+    if (single && single.length) out.push(single);
+  }
+  return out;
+}
+
 /** Uppercase and strip separators so "M;365", "m 365", and "M365" all match. */
 export function normalizeImprint(text) {
   return String(text || '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
+}
+
+/** Map common OCR confusion pairs (0↔O, 1↔I↔L, 5↔S, 8↔B, 6↔G, 2↔Z) to canonical chars. */
+export function canonicalizeImprintFuzzy(text) {
+  return normalizeImprint(text)
+    .replace(/0/g, 'O')
+    .replace(/[1L]/g, 'I')
+    .replace(/5/g, 'S')
+    .replace(/8/g, 'B')
+    .replace(/6/g, 'G')
+    .replace(/2/g, 'Z');
+}
+
+function boundedLevenshtein(a, b, maxDist = 2) {
+  if (a === b) return 0;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  let prev = new Uint8Array(lb + 1);
+  let curr = new Uint8Array(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= lb; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const v = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev; prev = curr; curr = tmp;
+  }
+  return prev[lb];
 }
 
 const GENERIC_IMPRINT_RE = /varies by manufacturer|inspect the pill/i;
@@ -82,6 +134,7 @@ export function scoreTextFilter(ref, rawQuery) {
   if (!q) return 0;
   const qLow = q.toLowerCase();
   const qNorm = normalizeImprint(q);
+  const qFuzzy = canonicalizeImprintFuzzy(q);
 
   const realImp = hasRealImprint(ref?.imprint) ? String(ref.imprint) : '';
   if (realImp && qNorm) {
@@ -89,6 +142,21 @@ export function scoreTextFilter(ref, rawQuery) {
     const joined = normalizeImprint(realImp);
     if (joined === qNorm || parts.includes(qNorm)) return 1.0;
     if (parts.some((p) => p.includes(qNorm)) || joined.includes(qNorm)) return 0.85;
+
+    // OCR confusion-pair & bounded Levenshtein fuzzy match for 2+ char imprints.
+    if (qFuzzy.length >= 2) {
+      const fuzzyParts = parts.map(canonicalizeImprintFuzzy);
+      const fuzzyJoined = canonicalizeImprintFuzzy(realImp);
+      if (fuzzyJoined === qFuzzy || fuzzyParts.includes(qFuzzy)) return 0.84;
+      if (qFuzzy.length >= 3) {
+        const maxEdits = qFuzzy.length >= 6 ? 2 : 1;
+        for (const fp of [fuzzyJoined, ...fuzzyParts]) {
+          if (fp.length < 2) continue;
+          const d = boundedLevenshtein(qFuzzy, fp, maxEdits);
+          if (d <= maxEdits) return d === 1 ? 0.78 : 0.72;
+        }
+      }
+    }
   }
 
   const fields = [ref?.label, ref?.genericName, ref?.brandName, ref?.strength, ref?.ndc, ref?.drugClass, ref?.form, ref?.manufacturer]
@@ -179,12 +247,14 @@ export function rankMatches(query, references, options = {}) {
     if (filterShape && !refMatchesShapeFilter(ref, filterShape)) continue;
 
     let sim = 0;
-    const vec = hasEmbeddings && !isImprintOnly ? decodeEmbedding(ref) : null;
-    if (hasEmbeddings && vec && vec.length) {
+    const vecs = hasEmbeddings && !isImprintOnly ? decodeAllEmbeddings(ref) : [];
+    if (hasEmbeddings && vecs.length) {
       let best = -1;
-      for (const qe of rawEmbeddings) {
-        const s = cosineSimilarity(qe, vec);
-        if (s > best) best = s;
+      for (const vec of vecs) {
+        for (const qe of rawEmbeddings) {
+          const s = cosineSimilarity(qe, vec);
+          if (s > best) best = s;
+        }
       }
       sim = Math.max(0, best);
       allSims.push(sim);
@@ -193,13 +263,15 @@ export function rankMatches(query, references, options = {}) {
         const baseId = String(ref.id).replace(/-[01]$/, '');
         if (!faceBestByBase.has(baseId)) faceBestByBase.set(baseId, []);
         let f0 = -1; let f1 = -1;
-        for (const qe of faceGroups[0]) { const s = cosineSimilarity(qe, vec); if (s > f0) f0 = s; }
-        for (const qe of faceGroups[1]) { const s = cosineSimilarity(qe, vec); if (s > f1) f1 = s; }
+        for (const vec of vecs) {
+          for (const qe of faceGroups[0]) { const s = cosineSimilarity(qe, vec); if (s > f0) f0 = s; }
+          for (const qe of faceGroups[1]) { const s = cosineSimilarity(qe, vec); if (s > f1) f1 = s; }
+        }
         faceBestByBase.get(baseId).push({ id: ref.id, f0: Math.max(0, f0), f1: Math.max(0, f1) });
       }
     }
 
-    evaluated.push({ ref, sim, hasVec: Boolean(vec && vec.length), textScore });
+    evaluated.push({ ref, sim, hasVec: vecs.length > 0, textScore });
   }
 
   // Dual-face consensus: identify classes whose opposite sides match both clusters.
@@ -267,16 +339,30 @@ export function rankMatches(query, references, options = {}) {
       }
     }
     if (filterText && textScore >= 0.85) reasons.push('Imprint match');
+    else if (filterText && textScore >= 0.72 && hasRealImprint(ref.imprint)) reasons.push('Fuzzy imprint');
     else if (filterText && textScore > 0) reasons.push('Text match');
     const baseId = ref.id ? String(ref.id).replace(/-[01]$/, '') : '';
-    if (baseId && dualFaceMatchedBases.has(baseId)) {
+    const isDualFace = Boolean(baseId && dualFaceMatchedBases.has(baseId));
+    if (isDualFace) {
       finalScore = clamp(finalScore + 0.045, 0, 1);
       reasons.push('Dual-face');
     }
-    if (features && colScore >= 0.74) reasons.push('Color match');
-    if (features && shpScore >= 0.76 && (features.maskConfidence ?? 0) >= 0.22) reasons.push('Shape match');
+    const colorMatched = Boolean(features && colScore >= 0.74);
+    const shapeMatched = Boolean(features && shpScore >= 0.76 && (features.maskConfidence ?? 0) >= 0.22);
+    if (colorMatched) reasons.push('Color match');
+    if (shapeMatched) reasons.push('Shape match');
 
-    const confidence = finalScore >= 0.76 ? 'strong' : finalScore >= 0.52 ? 'possible' : 'weak';
+    const clampedScore = Number(clamp(finalScore, 0, 1).toFixed(4));
+    const percent = Math.round(clampedScore * 100);
+    const confidence = clampedScore >= 0.76 ? 'strong' : clampedScore >= 0.52 ? 'possible' : 'weak';
+    const hasRefColor = Boolean(ref.color || (Array.isArray(ref.colors) && ref.colors.length) || (Array.isArray(ref.labColors) && ref.labColors.length));
+    const hasRefShape = Boolean(ref.shape || Number.isFinite(Number(ref.aspectRatio)));
+    const traitChecks = {
+      color: !features || !hasRefColor ? 'unknown' : (colScore >= 0.74 ? 'match' : colScore < 0.48 ? 'diff' : 'close'),
+      shape: !features || !hasRefShape ? 'unknown' : (shpScore >= 0.76 ? 'match' : shpScore < 0.48 ? 'diff' : 'close'),
+      imprint: filterText && textScore >= 0.85 ? 'match' : (filterText && textScore >= 0.72 && hasRealImprint(ref.imprint) ? 'fuzzy' : 'none'),
+      dualFace: isDualFace
+    };
 
     scored.push({
       id: ref.id,
@@ -299,13 +385,16 @@ export function rankMatches(query, references, options = {}) {
       thumbnail: ref.thumbnail || '',
       thumbnailSlice: Array.isArray(ref.thumbnailSlice) ? ref.thumbnailSlice : null,
       thumbnailBlob: ref.thumbnailBlob || null,
+      confirmCount: Number(ref.confirmCount) || (isUser ? 1 : 0),
       similarity: sim,
       visualScore: Number(visualScore.toFixed(4)),
       colorScore: Number(colScore.toFixed(4)),
       shapeScore: Number(shpScore.toFixed(4)),
-      score: Number(clamp(finalScore, 0, 1).toFixed(4)),
+      score: clampedScore,
+      percent,
       confidence,
-      reasons
+      reasons,
+      traitChecks
     });
   }
 
@@ -315,12 +404,14 @@ export function rankMatches(query, references, options = {}) {
     const impKey = hasRealImprint(m.imprint) ? normalizeImprint(m.imprint) : '';
     const key = `${String(m.source || 'builtin')}:${String(m.label || m.id).toLowerCase()}:${impKey}`;
     const prev = bestByKey.get(key);
-    if (!prev || m.score > prev.score || (m.score === prev.score && m.similarity > prev.similarity)) {
+    if (!prev || m.percent > prev.percent || (m.percent === prev.percent && m.score > prev.score) || (m.score === prev.score && m.similarity > prev.similarity)) {
       bestByKey.set(key, m);
     }
   }
 
+  // Strictly sort Identify Pill results by percent possible (descending), then exact score and user-confirmed priority.
   const ordered = [...bestByKey.values()].sort((a, b) =>
+    (b.percent - a.percent) ||
     (b.score - a.score) ||
     ((b.source === 'user' ? 1 : 0) - (a.source === 'user' ? 1 : 0)) ||
     (b.similarity - a.similarity)

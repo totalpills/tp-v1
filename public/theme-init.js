@@ -1,6 +1,6 @@
 (function () {
   try {
-    var stored = localStorage.getItem('beancounter.theme');
+    var stored = localStorage.getItem('beanscanner.theme');
     var theme = stored === 'light' || stored === 'dark' ? stored : 'dark';
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
@@ -58,7 +58,7 @@
           tasks.push(
             caches.keys().then(function (keys) {
               return Promise.all(
-                keys.filter(function (k) { return k.indexOf('beancounter-') === 0; })
+                keys.filter(function (k) { return k.indexOf('beanscanner-') === 0; })
                   .map(function (k) { return caches.delete(k); })
               );
             })

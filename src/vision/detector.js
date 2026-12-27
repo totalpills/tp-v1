@@ -361,85 +361,119 @@ export class DetectorEngine {
 
   async _runSession(sourceCanvas) {
     if (!this.session || !this.ort) throw new Error('Detector session is not initialized');
-    const pass1 = await this._runSinglePass(sourceCanvas, 0, 0);
-    let detections = pass1.detections;
-    let zoomPasses = 0;
-    let tilePasses = 0;
-
-    if (
-      this.highDensityTiling !== false &&
-      shouldUseHighDensityTiling(pass1.detections, sourceCanvas.width, sourceCanvas.height)
-    ) {
-      const tiles = computeOverlappingTileWindows(sourceCanvas.width, sourceCanvas.height, { grid: 2, overlapRatio: 0.18 });
-      if (tiles.length > 0) {
-        const tileBatches = [];
-        for (const tile of tiles) {
-          let tileCanvas = null;
-          try {
-            tileCanvas = createCanvas(tile.tw, tile.th);
-            const tctx = tileCanvas.getContext('2d');
-            if (!tctx) continue;
-            tctx.drawImage(sourceCanvas, tile.tx1, tile.ty1, tile.tw, tile.th, 0, 0, tile.tw, tile.th);
-            const passTile = await this._runSinglePass(tileCanvas, tile.tx1, tile.ty1);
-            tileBatches.push({ tile, detections: passTile.detections });
-            tilePasses += 1;
-          } finally {
-            releaseCanvas(tileCanvas);
-          }
-        }
-        if (tileBatches.length > 0) {
-          detections = mergeTiledDetections(
-            pass1.detections,
-            tileBatches,
-            sourceCanvas.width,
-            sourceCanvas.height,
-            { maxDetections: this.maxDetections }
-          );
-        }
-      }
-    } else if (this.highResZoom !== false && sourceCanvas.width >= 32 && sourceCanvas.height >= 32) {
-      const windows = computeClusterRoiWindows(
-        pass1.detections,
-        sourceCanvas.width,
-        sourceCanvas.height,
-        this.inputSize
-      );
-      if (windows.length > 0) {
-        const centerInside = (d, box) => {
-          const cx = (d.x1 + d.x2) / 2;
-          const cy = (d.y1 + d.y2) / 2;
-          return cx >= box.x1 && cx <= box.x2 && cy >= box.y1 && cy <= box.y2;
-        };
-        const merged = pass1.detections.filter((d) => !windows.some((w) => centerInside(d, w.inner)));
-        for (const w of windows) {
-          let roiCanvas = null;
-          try {
-            roiCanvas = createCanvas(w.rw, w.rh);
-            const rctx = roiCanvas.getContext('2d');
-            if (!rctx) continue;
-            rctx.drawImage(sourceCanvas, w.rx1, w.ry1, w.rw, w.rh, 0, 0, w.rw, w.rh);
-            const passRoi = await this._runSinglePass(roiCanvas, w.rx1, w.ry1);
-            for (const d of passRoi.detections) {
-              if (centerInside(d, w.inner)) merged.push(d);
-            }
-            zoomPasses += 1;
-          } finally {
-            releaseCanvas(roiCanvas);
-          }
-        }
-        detections = suppressContainedSubDetections(nms(merged, 0.62, this.maxDetections));
+    const origW = sourceCanvas.width;
+    const origH = sourceCanvas.height;
+    // Normalize portrait photos (H > W) to landscape (90° CCW) where the detector
+    // achieves higher tight-cluster recall, then map boxes back to native coordinates.
+    let workCanvas = sourceCanvas;
+    let rotatedPortrait = false;
+    if (origH > origW && origW >= 32 && origH >= 32) {
+      const rot = createCanvas(origH, origW);
+      const rctx = rot.getContext('2d');
+      if (rctx) {
+        rctx.translate(0, origW);
+        rctx.rotate(-Math.PI / 2);
+        rctx.drawImage(sourceCanvas, 0, 0);
+        workCanvas = rot;
+        rotatedPortrait = true;
+      } else {
+        releaseCanvas(rot);
       }
     }
 
-    return {
-      detections,
-      provider: this.provider,
-      mode: 'ai',
-      inputSize: this.inputSize,
-      zoomPasses,
-      tilePasses,
-      rawOutputShape: pass1.rawOutputShape
-    };
+    try {
+      const pass1 = await this._runSinglePass(workCanvas, 0, 0);
+      let detections = pass1.detections;
+      let zoomPasses = 0;
+      let tilePasses = 0;
+
+      if (
+        this.highDensityTiling !== false &&
+        shouldUseHighDensityTiling(pass1.detections, workCanvas.width, workCanvas.height)
+      ) {
+        const tiles = computeOverlappingTileWindows(workCanvas.width, workCanvas.height, { grid: 2, overlapRatio: 0.18 });
+        if (tiles.length > 0) {
+          const tileBatches = [];
+          for (const tile of tiles) {
+            let tileCanvas = null;
+            try {
+              tileCanvas = createCanvas(tile.tw, tile.th);
+              const tctx = tileCanvas.getContext('2d');
+              if (!tctx) continue;
+              tctx.drawImage(workCanvas, tile.tx1, tile.ty1, tile.tw, tile.th, 0, 0, tile.tw, tile.th);
+              const passTile = await this._runSinglePass(tileCanvas, tile.tx1, tile.ty1);
+              tileBatches.push({ tile, detections: passTile.detections });
+              tilePasses += 1;
+            } finally {
+              releaseCanvas(tileCanvas);
+            }
+          }
+          if (tileBatches.length > 0) {
+            detections = mergeTiledDetections(
+              pass1.detections,
+              tileBatches,
+              workCanvas.width,
+              workCanvas.height,
+              { maxDetections: this.maxDetections }
+            );
+          }
+        }
+      } else if (this.highResZoom !== false && workCanvas.width >= 32 && workCanvas.height >= 32) {
+        const windows = computeClusterRoiWindows(
+          pass1.detections,
+          workCanvas.width,
+          workCanvas.height,
+          this.inputSize
+        );
+        if (windows.length > 0) {
+          const centerInside = (d, box) => {
+            const cx = (d.x1 + d.x2) / 2;
+            const cy = (d.y1 + d.y2) / 2;
+            return cx >= box.x1 && cx <= box.x2 && cy >= box.y1 && cy <= box.y2;
+          };
+          const merged = pass1.detections.filter((d) => !windows.some((w) => centerInside(d, w.inner)));
+          for (const w of windows) {
+            let roiCanvas = null;
+            try {
+              roiCanvas = createCanvas(w.rw, w.rh);
+              const rctx = roiCanvas.getContext('2d');
+              if (!rctx) continue;
+              rctx.drawImage(workCanvas, w.rx1, w.ry1, w.rw, w.rh, 0, 0, w.rw, w.rh);
+              const passRoi = await this._runSinglePass(roiCanvas, w.rx1, w.ry1);
+              for (const d of passRoi.detections) {
+                if (centerInside(d, w.inner)) merged.push(d);
+              }
+              zoomPasses += 1;
+            } finally {
+              releaseCanvas(roiCanvas);
+            }
+          }
+          detections = suppressContainedSubDetections(nms(merged, 0.62, this.maxDetections));
+        }
+      }
+
+      if (rotatedPortrait) {
+        detections = detections.map((d) => ({
+          ...d,
+          x1: Math.max(0, origW - d.y2),
+          y1: Math.max(0, d.x1),
+          x2: Math.min(origW, origW - d.y1),
+          y2: Math.min(origH, d.x2)
+        }));
+      }
+
+      return {
+        detections,
+        provider: this.provider,
+        mode: 'ai',
+        inputSize: this.inputSize,
+        zoomPasses,
+        tilePasses,
+        rawOutputShape: pass1.rawOutputShape
+      };
+    } finally {
+      if (rotatedPortrait) releaseCanvas(workCanvas);
+    }
   }
 
   /** Run Stage 1. Throws on model errors; uses demo generator when in demo mode. */

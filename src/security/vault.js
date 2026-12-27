@@ -1,10 +1,10 @@
-// Pure Web Crypto API helpers for BeanCounter's optional AES-256-GCM local vault
+// Pure Web Crypto API helpers for BeanScanner.ca's optional AES-256-GCM local vault
 // and passphrase-encrypted backup envelopes. Zero external dependencies.
 
 export const VAULT_ITERATIONS = 310000;
 export const VAULT_MIN_PASSPHRASE = 6;
 export const VAULT_MAX_PASSPHRASE = 128;
-export const BACKUP_AAD = 'beancounter:backup:v1';
+export const BACKUP_AAD = 'beanscanner:backup:v1';
 
 export class VaultLockedError extends Error {
   constructor(message = 'Encrypted vault is locked. Unlock to access your local scans.') {
@@ -202,7 +202,7 @@ export function isEncryptedBackup(data) {
     data &&
     typeof data === 'object' &&
     data.encrypted === true &&
-    data.app === 'BeanCounter' &&
+    data.app === 'BeanScanner.ca' &&
     data.schemaVersion === 1
   );
 }
@@ -217,7 +217,7 @@ export async function encryptBackupPayload(backupObj, passphrase, { iterations =
   const env = await encryptEnvelope(key, BACKUP_AAD, backupObj);
   return {
     schemaVersion: 1,
-    app: 'BeanCounter',
+    app: 'BeanScanner.ca',
     encrypted: true,
     kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: iter, salt },
     iv: env.iv,
@@ -226,7 +226,7 @@ export async function encryptBackupPayload(backupObj, passphrase, { iterations =
 }
 
 export async function decryptBackupPayload(envelope, passphrase) {
-  if (!isEncryptedBackup(envelope)) throw new Error('File is not a valid encrypted BeanCounter backup.');
+  if (!isEncryptedBackup(envelope)) throw new Error('File is not a valid encrypted BeanScanner.ca backup.');
   if (typeof passphrase !== 'string' || !passphrase.length) {
     throw new Error('Enter the backup passphrase.');
   }
