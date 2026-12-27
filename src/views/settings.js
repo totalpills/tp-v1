@@ -637,22 +637,22 @@ export function buildSettingsView(ctx) {
 
   section.appendChild(panel('Contact & owner', 'Created by JonesCKevin',
     settingRow('Created by', el('strong', { text: 'JonesCKevin' })),
-    settingRow('Contact', el('a', { href: 'mailto:PillTotal@4n6post.com', text: 'PillTotal@4n6post.com' }), 'Questions, bug reports, or feedback? BeanScanner.ca never sends telemetry or messages automatically.'),
+    settingRow('Contact', el('a', { href: 'mailto:contact@beanscanner.ca', text: 'contact@beanscanner.ca' }), 'Questions, bug reports, or feedback? BeanScanner.ca never sends telemetry or messages automatically.'),
     el('div', { class: 'button-row wrap' },
-      el('a', { class: 'btn btn-secondary btn-sm', id: 'btn-email-contact', href: 'mailto:PillTotal@4n6post.com' }, el('span', { text: 'Email PillTotal@4n6post.com' })),
+      el('a', { class: 'btn btn-secondary btn-sm', id: 'btn-email-contact', href: 'mailto:contact@beanscanner.ca' }, el('span', { text: 'Email contact@beanscanner.ca' })),
       el('button', {
         type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-copy-contact-email',
         on: {
           click: async () => {
             try {
               if (navigator.clipboard?.writeText) {
-                await navigator.clipboard.writeText('PillTotal@4n6post.com');
+                await navigator.clipboard.writeText('contact@beanscanner.ca');
                 toast('Contact email copied.', 'success');
               } else {
-                toast('Email: PillTotal@4n6post.com', 'info', 5000);
+                toast('Email: contact@beanscanner.ca', 'info', 5000);
               }
             } catch (_) {
-              toast('Could not copy automatically. Email: PillTotal@4n6post.com', 'warning', 5000);
+              toast('Could not copy automatically. Email: contact@beanscanner.ca', 'warning', 5000);
             }
           }
         }

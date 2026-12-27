@@ -144,7 +144,7 @@ function seoPlugin() {
           author: {
             '@type': 'Person',
             name: 'JonesCKevin',
-            email: 'mailto:PillTotal@4n6post.com'
+            email: 'mailto:contact@beanscanner.ca'
           }
         });
         const headTags = [
