@@ -211,7 +211,7 @@ self.addEventListener('fetch', (event) => {
           (await caches.match(toUrl('./'), { ignoreSearch: true, ignoreVary: true }));
         if (cached) return cached;
         return new Response(
-          '<!doctype html><meta charset="utf-8"><title>BeanCounter offline</title><p>BeanCounter is offline and its app shell has not been cached yet. Reconnect once to finish setup.</p>',
+          '<!doctype html><meta charset="utf-8"><title>BeanScanner.ca offline</title><p>BeanScanner.ca is offline and its app shell has not been cached yet. Reconnect once to finish setup.</p>',
           { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
         );
       }

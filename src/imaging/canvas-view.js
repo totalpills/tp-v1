@@ -74,9 +74,9 @@ export function drawOverlayToContext(ctx, opts = {}) {
   const {
     width, height, detections = [], showNumbers = true, opacity = 1,
     selectedId = null, reviewId = null, threshold = CONFIDENCE_DEFAULT,
-    roi = null, viewScale = 1
+    roi = null, viewScale = 1, clear = true
   } = opts;
-  ctx.clearRect(0, 0, width, height);
+  if (clear) ctx.clearRect(0, 0, width, height);
   if (opacity <= 0) return;
   if (!detections.length && !roi) return;
 
@@ -740,7 +740,8 @@ export class DualCanvasViewer {
       reviewId: null,
       threshold: this.options.threshold,
       roi: this.options.roi,
-      viewScale: 1200 / Math.max(this.imageWidth, this.imageHeight)
+      viewScale: 1200 / Math.max(this.imageWidth, this.imageHeight),
+      clear: false
     });
     return c;
   }

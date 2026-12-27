@@ -27,6 +27,7 @@ import {
 import {
   recognizeImprintFromCanvas, createEnhancedReliefCanvas, clusterFrontBackPills
 } from './vision/imprint-ocr.js';
+import { extractBeanFeatures, rankBeanMatches } from './vision/bean-identifier.js';
 import { pickBestDetection, createSharpnessSampler } from './vision/preselect.js';
 import { assetUrl } from './vision/ort-runtime.js';
 import {
@@ -2138,21 +2139,48 @@ function renderIdentifyPanel() {
   dom.identifyPanel.hidden = false;
   clear(dom.identifyPanel);
 
-  const head = el('div', { class: 'panel-head' },
-    el('h3', { class: 'panel-title', text: 'Identify pill' }),
-    el('span', { class: 'panel-subtitle', text: 'On-device suggestions' })
+  const identified = active.identifiedPill;
+  const catalogMode = identified?.catalogMode === 'beans' ? 'beans' : 'pills';
+  const head = el('div', { class: 'panel-head identify-panel-head' },
+    el('h3', { class: 'panel-title', text: catalogMode === 'beans' ? 'Identify bean' : 'Identify pill' }),
+    el('div', { class: 'identify-mode-toggle', role: 'group', 'aria-label': 'Identification catalog' },
+      el('button', {
+        type: 'button',
+        class: `identify-mode-btn ${catalogMode === 'pills' ? 'active' : ''}`.trim(),
+        id: 'identify-mode-pills',
+        'aria-pressed': String(catalogMode === 'pills'),
+        text: 'Pills',
+        on: {
+          click: () => {
+            if (active.identifiedPill) active.identifiedPill.catalogMode = 'pills';
+            renderIdentifyPanel();
+          }
+        }
+      }),
+      el('button', {
+        type: 'button',
+        class: `identify-mode-btn ${catalogMode === 'beans' ? 'active' : ''}`.trim(),
+        id: 'identify-mode-beans',
+        'aria-pressed': String(catalogMode === 'beans'),
+        text: 'Beans (Fun)',
+        on: {
+          click: () => {
+            if (active.identifiedPill) active.identifiedPill.catalogMode = 'beans';
+            renderIdentifyPanel();
+          }
+        }
+      })
+    )
   );
   const body = el('div', { class: 'panel-body identify-body' });
   dom.identifyPanel.append(head, body);
 
   if (!active.sourceCanvas) {
     body.appendChild(el('p', { class: 'field-help', text: 'The photo was removed by storage cleanup, so a new crop cannot be extracted. Your previously confirmed label is preserved in history.' }));
-    const identified = active.identifiedPill;
     if (identified?.confirmedLabel) body.appendChild(el('p', { class: 'confirmed-line' }, icon('check', 16), el('span', { text: `Confirmed manually: ${identified.confirmedLabel}` })));
     return;
   }
 
-  const identified = active.identifiedPill;
   if (!identified || !identified.selectedDetectionId) {
     body.appendChild(el('p', { class: 'identify-hint', text: active.detections.length ? 'Tap any numbered pill on the photo to inspect a high-resolution crop.' : 'No pills are currently shown. Adjust the confidence threshold or add boxes in Adjust count mode first.' }));
     return;
@@ -2212,6 +2240,55 @@ function renderIdentifyPanel() {
   );
 
   body.appendChild(el('div', { class: 'identify-top' }, previewCol, detailCol));
+
+  if (catalogMode === 'beans') {
+    body.appendChild(el('div', { class: 'notice notice-info bean-mode-notice', id: 'bean-mode-notice' },
+      icon('info', 15),
+      el('span', { text: 'Fun mode · Culinary bean matcher (100% offline — not for medications).' })
+    ));
+    const beanFeats = extractBeanFeatures(identified._cropCanvas, identified.features);
+    const beanRes = rankBeanMatches(beanFeats, { k: 5 });
+    const traitTags = [];
+    if (Number.isFinite(beanFeats.aspectRatio)) traitTags.push(`Aspect ${beanFeats.aspectRatio.toFixed(2)}:1`);
+    if (beanFeats.mottleScore >= 0.45) traitTags.push('Mottled / speckled');
+    if (beanFeats.eyeSpotScore >= 0.4) traitTags.push('Dark eye spot');
+    if (beanFeats.hasCrease) traitTags.push('Central crease');
+    if (beanFeats.glossScore >= 0.35) traitTags.push('Glossy');
+    if (traitTags.length) {
+      body.appendChild(el('div', { class: 'match-reasons', id: 'bean-detected-traits' },
+        ...traitTags.map((t) => el('span', { class: 'pill-badge', text: t }))
+      ));
+    }
+    const list = el('div', { class: 'match-list', id: 'bean-match-list' });
+    beanRes.matches.forEach((bean, idx) => {
+      const pct = Math.round(bean.confidence * 100);
+      const badgeCls = bean.band === 'strong' ? 'badge-success' : (bean.band === 'possible' ? 'badge-warning' : 'badge-muted');
+      const isConfirmed = identified.confirmedLabel && identified.confirmedLabel === bean.name;
+      list.appendChild(el('div', { class: `match-card ${isConfirmed ? 'is-confirmed' : ''}`.trim() },
+        el('div', { class: 'match-thumb bean-swatch', style: { background: bean.swatch }, 'aria-hidden': 'true' }),
+        el('div', { class: 'match-body' },
+          el('div', { class: 'match-title-row' },
+            el('strong', { class: 'match-rank', text: `#${idx + 1}` }),
+            el('span', { class: 'match-label', text: bean.name }),
+            el('span', { class: `pill-badge ${badgeCls}`, text: `${pct}% ${bean.band}` })
+          ),
+          el('p', { class: 'match-meta', text: `${bean.aliases} · ${bean.category}` }),
+          el('p', { class: 'field-help', text: bean.note }),
+          bean.reasons.length ? el('div', { class: 'match-reasons' }, ...bean.reasons.map((r) => el('span', { class: 'reason-chip', text: r }))) : null,
+          el('div', { class: 'match-actions' },
+            el('button', {
+              type: 'button',
+              class: `btn btn-sm ${isConfirmed ? 'btn-success' : 'btn-secondary'}`.trim(),
+              text: isConfirmed ? 'Selected' : 'Use label',
+              on: { click: () => confirmMatch(bean.name) }
+            })
+          )
+        )
+      ));
+    });
+    body.appendChild(list);
+    return;
+  }
 
   // Filter & search bar (synchronous in-memory re-ranking, no ONNX rerun)
   const hasFilter = Boolean(identified.filterText || identified.filterColor || identified.filterShape);
@@ -2783,7 +2860,8 @@ async function exportScanPng(scan) {
       drawOverlayToContext(ctx, {
         width: out.width, height: out.height, detections: visible,
         showNumbers: true, opacity: 1, selectedId: null,
-        viewScale: 1200 / Math.max(out.width, out.height)
+        viewScale: 1200 / Math.max(out.width, out.height),
+        clear: false
       });
     }
     const blob = await canvasToPngBlob(out);
@@ -2886,7 +2964,8 @@ async function exportScanPdf(scan) {
         drawOverlayToContext(ctx, {
           width: out.width, height: out.height, detections: visible,
           showNumbers: true, opacity: 1, selectedId: null, threshold, roi: tray.roi || null,
-          viewScale: 1200 / Math.max(out.width, out.height)
+          viewScale: 1200 / Math.max(out.width, out.height),
+          clear: false
         });
       }
       try { jpeg = await canvasToJpegBytes(out); } finally { releaseCanvas(out); releaseCanvas(canvas); }

@@ -344,7 +344,7 @@ export function renderOfflinePanelBody(ctx) {
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-check-updates', disabled: !pwa.online || Boolean(pwa.checkingUpdate), on: { click: () => checkAndReloadApp?.() } }, icon('refresh', 17), el('span', { text: pwa.checkingUpdate ? 'Checking…' : 'Check for updates & reload' })),
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-verify-cache', disabled: !pwa.registered || pwa.checkingCache, on: { click: async () => { if (!state.pwa) return; await state.pwa.checkCache({ precacheIfNeeded: false }); toast(state.pwaState?.cache?.complete ? 'All app files are cached for offline use.' : 'Cache is incomplete – reconnect and try “Cache offline files”.', state.pwaState?.cache?.complete ? 'success' : 'warning'); } } }, icon('cloudCheck', 17), el('span', { text: 'Verify offline cache' })),
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-cache-all', disabled: !pwa.registered || pwa.checkingCache, on: { click: async () => { if (!state.pwa) return; setBusy('Caching app, models and references for offline use…'); try { const res = await state.pwa.checkCache({ precacheIfNeeded: true }); toast(res.complete ? 'Offline files are cached and ready.' : `Cached ${res.cached}/${res.total} files – reconnect and retry if incomplete.`, res.complete ? 'success' : 'warning'); } finally { setBusy(null); } } } }, icon('download', 17), el('span', { text: 'Cache offline files' })),
-      el('button', { type: 'button', class: 'btn btn-primary', id: 'btn-install-app', disabled: !pwa.installAvailable, on: { click: async () => { const ok = await state.pwa?.promptInstall(); if (ok) toast('BeanScanner.ca installed.', 'success'); } } }, icon('download', 17), el('span', { text: pwa.installAvailable ? 'Install app' : 'Install from browser menu' }))
+      el('button', { type: 'button', class: 'btn btn-primary', id: 'btn-install-app', disabled: !pwa.installAvailable || Boolean(pwa.installed), on: { click: async () => { const ok = await state.pwa?.promptInstall(); if (ok) toast('BeanScanner.ca installed.', 'success'); } } }, icon('download', 17), el('span', { text: pwa.installed ? 'App installed' : (pwa.installAvailable ? 'Install app' : 'Install from browser menu') }))
     ),
     el('p', { class: 'field-help', text: 'Offline service workers require HTTPS. On iPhone/iPad use Share → Add to Home Screen; on Android/Chrome use the browser menu → Install app.' })
   ];
@@ -635,7 +635,7 @@ export function buildSettingsView(ctx) {
     )
   ));
 
-  section.appendChild(panel('Contact & owner', 'Created by JonesCKevin',
+  section.appendChild(panel('Contact & owner', 'Feedback & support',
     settingRow('Created by', el('strong', { text: 'JonesCKevin' })),
     settingRow('Contact', el('a', { href: 'mailto:contact@beanscanner.ca', text: 'contact@beanscanner.ca' }), 'Questions, bug reports, or feedback? BeanScanner.ca never sends telemetry or messages automatically.'),
     el('div', { class: 'button-row wrap' },

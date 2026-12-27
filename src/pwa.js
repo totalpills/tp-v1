@@ -3,6 +3,20 @@
  * online/offline state and cache verification via MessageChannel.
  */
 export function createPwa(onChange = () => {}) {
+  const isStandalone = () => {
+    try {
+      return Boolean(
+        (typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)')?.matches) ||
+        (typeof navigator !== 'undefined' && navigator.standalone === true)
+      );
+    } catch (_) {
+      return false;
+    }
+  };
+  const installedInitially = isStandalone();
+  const earlyPrompt = (typeof window !== 'undefined' && window.__deferredInstallPrompt) || null;
+  if (earlyPrompt && typeof window !== 'undefined') window.__deferredInstallPrompt = null;
+
   const state = {
     online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
     supported: typeof navigator !== 'undefined' && 'serviceWorker' in navigator,
@@ -13,11 +27,12 @@ export function createPwa(onChange = () => {}) {
     checkingUpdate: false,
     checkingCache: false,
     cache: { cached: 0, total: 0, complete: false, known: false, version: null },
-    installAvailable: false,
+    installed: installedInitially,
+    installAvailable: Boolean(earlyPrompt && !installedInitially),
     error: null
   };
   let registration = null;
-  let deferredPrompt = null;
+  let deferredPrompt = installedInitially ? null : earlyPrompt;
   let precacheInFlight = null;
 
   const emit = () => {
@@ -31,13 +46,16 @@ export function createPwa(onChange = () => {}) {
 
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
+    if (typeof window !== 'undefined') window.__deferredInstallPrompt = null;
     deferredPrompt = e;
-    state.installAvailable = true;
+    state.installAvailable = !state.installed;
     emit();
   });
   window.addEventListener('appinstalled', () => {
+    if (typeof window !== 'undefined') window.__deferredInstallPrompt = null;
     deferredPrompt = null;
     state.installAvailable = false;
+    state.installed = true;
     emit();
   });
 

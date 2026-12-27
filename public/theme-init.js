@@ -99,6 +99,18 @@
     }, true);
   }
 
+  // Capture beforeinstallprompt early (Chrome/Edge/Brave/Samsung Internet can fire it before async boot).
+  try {
+    window.__deferredInstallPrompt = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.__deferredInstallPrompt = e;
+    });
+    window.addEventListener('appinstalled', function () {
+      window.__deferredInstallPrompt = null;
+    });
+  } catch (e) { /* ignore */ }
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initBootRecovery, { once: true });
   } else {
