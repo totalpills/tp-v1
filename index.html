@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5" />
+    <!-- APP_CSP -->
+    <meta name="theme-color" content="#0f1117" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="description" content="BeanScanner.ca counts pills from a photo and offers decision-support pill identification entirely on your device. Offline-first, private, zero cloud uploads." />
+    <meta name="keywords" content="pill counter, offline pill counter, pill identifier, pharmacy counting app, on-device AI pill counter, PWA, BeanScanner.ca, BeanScanner" />
+    <meta name="author" content="JonesCKevin" />
+    <meta name="robots" content="index, follow" />
+    <meta name="application-name" content="BeanScanner.ca" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BeanScanner.ca" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content="BeanScanner.ca – Offline Pill Counter & On-Device Pill Identifier" />
+    <meta property="og:description" content="Count pills from a photo and get on-device decision-support identification. Offline-first, private, and no cloud uploads." />
+    <meta property="og:image" content="./icons/icon-512.png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content="BeanScanner.ca app icon" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="BeanScanner.ca – Offline Pill Counter & On-Device Pill Identifier" />
+    <meta name="twitter:description" content="Count pills from a photo and get on-device decision-support identification. Offline-first, private, and no cloud uploads." />
+    <meta name="twitter:image" content="./icons/icon-512.png" />
+    <!-- APP_SEO_HEAD -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="BeanScanner.ca" />
+    <title>BeanScanner.ca – Offline Pill Counter &amp; On-Device Pill Identifier</title>
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" href="./icons/favicon.ico" sizes="any" />
+    <link rel="icon" href="./icons/logo.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./src/styles.css" />
+    <script src="./theme-init.js"></script>
+  </head>
+  <body>
+    <div id="app" class="app-root">
+      <div class="boot-screen" id="boot-screen">
+        <div class="boot-mark" aria-hidden="true">
+          <span class="boot-dot"></span><span class="boot-dot"></span><span class="boot-dot"></span>
+        </div>
+        <p>Loading BeanScanner.ca…</p>
+        <div class="boot-recovery" id="boot-recovery" hidden>
+          <p class="boot-recovery-text" id="boot-recovery-text">Taking longer than expected? A cached update may need to refresh.</p>
+          <button type="button" class="btn btn-primary boot-reload-btn" id="boot-reload-btn">Reload &amp; update</button>
+        </div>
+      </div>
+    </div>
+    <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+    <div id="sr-status" class="visually-hidden" aria-live="polite"></div>
+    <noscript>
+      <div class="noscript">BeanScanner.ca needs JavaScript to run its on-device counter. No data leaves your device.</div>
+    </noscript>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

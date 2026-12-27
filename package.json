@@ -1,0 +1,35 @@
+{
+  "name": "beanscanner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BeanScanner.ca – offline-first on-device photo pill counter and decision-support identifier PWA.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "vendor:ort": "node scripts/vendor-ort.mjs",
+    "icons": "python scripts/generate_icons.py",
+    "lint": "node scripts/lint-security.mjs",
+    "verify:manifests": "node scripts/verify-manifests.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:e2e:all": "playwright test --project=chromium --project=webkit --project=firefox",
+    "verify": "npm run lint && npm run verify:manifests && npm run build && npm run test && npm run test:e2e"
+  },
+  "dependencies": {
+    "idb": "8.0.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "fake-indexeddb": "6.2.4",
+    "onnxruntime-web": "1.31.1",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=20.19",
+    "python": ">=3.10"
+  }
+}

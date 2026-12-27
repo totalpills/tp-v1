@@ -1,0 +1,215 @@
+/*
+ * BeanCounter design tokens.
+ *
+ * Dark theme is inherited from Cross-Canvas-Art-Studio/App/static/style.css and
+ * bb-v2/shared/css/base.css (dark matte "developer tool" scale, blue/indigo
+ * accent). The light theme is inherited from TagVouch/public/assets/css/tokens.css.
+ * Keep this file as the single source of truth for the palette; app-specific
+ * canvas/overlay tokens live at the bottom.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces – CCAS / bb-v2 dark-matte scale */
+  --color-bg: #0f1117;
+  --color-bg-secondary: #161a23;
+  --color-bg-tertiary: #1e2430;
+  --color-surface: #171b25;
+  --color-surface-hover: #1c2230;
+  --color-surface-elevated: #1c2230;
+  --color-surface-inset: #12151d;
+  --color-checker-1: #12151d;
+  --color-checker-2: #0c0e14;
+
+  /* Text */
+  --color-text: #e7eaf0;
+  --color-text-secondary: #9aa4b5;
+  --color-text-tertiary: #7b8698;
+  --color-text-muted: #7b8698;
+  --color-text-inverse: #ffffff;
+
+  /* Borders */
+  --color-border: #2a3140;
+  --color-border-hover: #333c4d;
+  --color-border-strong: #46526a;
+
+  /* Brand – blue / indigo accent */
+  --color-primary: #3b82f6;
+  --color-primary-hover: #2563eb;
+  --color-primary-light: #60a5fa;
+  --color-primary-dark: #1e40af;
+  --color-primary-soft: rgba(59, 130, 246, 0.15);
+  --color-accent: #6366f1;
+  --color-accent-hover: #4f46e5;
+  --color-accent-soft: rgba(99, 102, 241, 0.16);
+
+  /* Status */
+  --color-success: #22c55e;
+  --color-success-hover: #16a34a;
+  --color-success-soft: rgba(34, 197, 94, 0.14);
+  --color-warning: #f59e0b;
+  --color-warning-hover: #d97706;
+  --color-warning-soft: rgba(245, 158, 11, 0.15);
+  --color-danger: #ef4444;
+  --color-danger-hover: #dc2626;
+  --color-danger-soft: rgba(239, 68, 68, 0.15);
+  --color-info: #38bdf8;
+  --color-info-soft: rgba(56, 189, 248, 0.14);
+
+  /* Shadows */
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 6px 24px rgba(0, 0, 0, 0.35);
+  --shadow-xl: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --shadow-pop: 0 6px 24px rgba(0, 0, 0, 0.35);
+
+  /* Spacing */
+  --spacing-xs: 0.25rem;
+  --spacing-sm: 0.5rem;
+  --spacing-md: 1rem;
+  --spacing-lg: 1.5rem;
+  --spacing-xl: 2rem;
+  --spacing-2xl: 3rem;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  /* Radii – CCAS: inputs 7px / panels 10px / modals 14px */
+  --radius-sm: 6px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-full: 9999px;
+
+  /* Typography */
+  --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-family-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'Roboto Mono', Consolas, monospace;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.8125rem;
+  --font-size-base: 0.875rem;
+  --font-size-lg: 1rem;
+  --font-size-xl: 1.125rem;
+  --font-size-2xl: 1.375rem;
+  --font-size-3xl: 1.75rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.125rem;
+  --text-2xl: 1.375rem;
+  --text-3xl: 1.75rem;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-tight: 1.25;
+  --line-height-normal: 1.5;
+  --line-height-relaxed: 1.75;
+
+  /* Motion */
+  --transition-fast: 150ms ease;
+  --transition-base: 200ms ease;
+  --transition-normal: 200ms ease;
+
+  /* Layering */
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-modal-backdrop: 300;
+  --z-modal: 400;
+  --z-tooltip: 500;
+  --z-toast: 600;
+
+  /* Canvas + overlay */
+  --overlay-ai: #22c55e;
+  --overlay-manual: #f59e0b;
+  --overlay-selected: #3b82f6;
+  --overlay-outlier: #fb7185;
+  --overlay-number-bg: rgba(15, 17, 23, 0.9);
+  --overlay-number-text: #ffffff;
+  --overlay-fill-ai: rgba(34, 197, 94, 0.12);
+  --overlay-fill-manual: rgba(245, 158, 11, 0.14);
+  --overlay-fill-selected: rgba(59, 130, 246, 0.22);
+
+  /* Action tiles (capture + editor CTA area) */
+  --action-save-start: #60a5fa;
+  --action-save-end: #2563eb;
+  --action-save-ring: rgba(59, 130, 246, 0.6);
+  --action-new-start: #818cf8;
+  --action-new-end: #4f46e5;
+  --action-new-ring: rgba(99, 102, 241, 0.6);
+  --action-tray-border: rgba(96, 165, 250, 0.55);
+  --action-danger-border: rgba(239, 68, 68, 0.6);
+
+  --header-height: 54px;
+  --tabbar-height: 62px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surfaces - TagVouch clean light scale */
+  --color-bg: #f8fafc;
+  --color-bg-secondary: #ffffff;
+  --color-bg-tertiary: #f1f5f9;
+  --color-surface: #ffffff;
+  --color-surface-hover: #f8fafc;
+  --color-surface-elevated: #ffffff;
+  --color-surface-inset: #eef2f7;
+  --color-checker-1: #eef2f7;
+  --color-checker-2: #e2e8f0;
+
+  --color-text: #0f172a;
+  --color-text-secondary: #64748b;
+  --color-text-tertiary: #94a3b8;
+  --color-text-muted: #64748b;
+  --color-text-inverse: #ffffff;
+
+  --color-border: #e2e8f0;
+  --color-border-hover: #cbd5e1;
+  --color-border-strong: #94a3b8;
+
+  --color-primary: #4f46e5;
+  --color-primary-hover: #4338ca;
+  --color-primary-light: #6366f1;
+  --color-primary-dark: #3730a3;
+  --color-primary-soft: #eef2ff;
+  --color-accent: #10b981;
+  --color-accent-hover: #059669;
+  --color-accent-soft: #ecfdf5;
+
+  --color-success: #059669;
+  --color-success-hover: #047857;
+  --color-success-soft: #ecfdf5;
+  --color-warning: #d97706;
+  --color-warning-hover: #b45309;
+  --color-warning-soft: #fffbeb;
+  --color-danger: #e11d48;
+  --color-danger-hover: #be123c;
+  --color-danger-soft: #fff1f2;
+  --color-info: #0284c7;
+  --color-info-soft: #eff6ff;
+
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 8px 20px rgba(15, 23, 42, 0.08);
+  --shadow-xl: 0 20px 40px -12px rgba(15, 23, 42, 0.22);
+  --shadow-pop: 0 20px 40px -12px rgba(15, 23, 42, 0.22);
+
+  --overlay-number-bg: rgba(15, 23, 42, 0.88);
+
+  /* Action tiles (capture + editor CTA area) */
+  --action-save-start: #6366f1;
+  --action-save-end: #4338ca;
+  --action-save-ring: rgba(79, 70, 229, 0.42);
+  --action-new-start: #0ea5e9;
+  --action-new-end: #0369a1;
+  --action-new-ring: rgba(2, 132, 199, 0.42);
+  --action-tray-border: rgba(79, 70, 229, 0.5);
+  --action-danger-border: rgba(225, 29, 72, 0.55);
+}
