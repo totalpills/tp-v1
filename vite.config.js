@@ -153,8 +153,8 @@ function seoPlugin() {
           return out.replace('<!-- APP_SEO_HEAD -->', '');
         }
         const safeUrl = escapeHtmlAttr(siteUrl);
-        const imageUrl = `${siteUrl}icons/icon-512.png`;
-        out = out.replaceAll('content="./icons/icon-512.png"', `content="${escapeHtmlAttr(imageUrl)}"`);
+        const imageUrl = `${siteUrl}icons/og-image.png`;
+        out = out.replaceAll('content="./icons/og-image.png"', `content="${escapeHtmlAttr(imageUrl)}"`);
         const { version } = resolveAppVersionInfo();
         const jsonLd = JSON.stringify({
           '@context': 'https://schema.org',
