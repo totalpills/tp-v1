@@ -486,7 +486,7 @@ function renderScanView() {
 }
 
 function clearScanDomRefs() {
-  for (const key of ['viewerWrap', 'viewerCard', 'awaitingCard', 'purgedCard', 'editorBanners', 'emptyBanners', 'trayStrip', 'countValue', 'countLabel', 'batchLine', 'statusLine', 'identifyPanel', 'saveBtn', 'saveTitle', 'saveSub', 'newPhotoBtn', 'newUploadBtn', 'addTrayBtn', 'discardBtn', 'discardLabel', 'labelInput', 'notesInput', 'overlayToggle', 'numbersToggle', 'opacityRange', 'confidenceRange', 'opacityValue', 'confidenceValue', 'confidenceVisible', 'photoInput', 'cameraPhotoInput', 'trayPhotoInput', 'lastSavedBanner', 'editorRoot', 'displayPanel']) {
+  for (const key of ['viewerWrap', 'viewerCard', 'awaitingCard', 'purgedCard', 'editorBanners', 'emptyBanners', 'trayStrip', 'countValue', 'countLabel', 'batchLine', 'statusLine', 'identifyPanel', 'saveBtn', 'saveTitle', 'saveSub', 'newPhotoBtn', 'newUploadBtn', 'addTrayBtn', 'discardBtn', 'discardLabel', 'labelInput', 'notesInput', 'overlayToggle', 'numbersToggle', 'markerStyleToggle', 'opacityRange', 'confidenceRange', 'opacityValue', 'confidenceValue', 'confidenceVisible', 'photoInput', 'cameraPhotoInput', 'trayPhotoInput', 'lastSavedBanner', 'editorRoot', 'displayPanel']) {
     dom[key] = null;
   }
 }
@@ -790,13 +790,15 @@ function refreshTrayDerived(tray) {
     return (d.outlier === isOut && Boolean(d.broken) === isBroken) ? d : { ...d, outlier: isOut, broken: isBroken };
   });
   tray.detections = visibleDetections(tray.rawDetections, threshold, roi);
+  const includedIds = new Set(tray.detections.map((d) => d.id));
+  tray.excludedDetections = roi ? beforeAll.filter((d) => !includedIds.has(d.id)) : [];
   const summary = summarizeTabletCounts(tray.detections);
   tray.count = summary.count;
   tray.wholeCount = summary.wholeCount;
   tray.halfCount = summary.halfCount;
   tray.brokenCount = summary.halfCount;
   tray.tabletTotal = summary.tabletTotal;
-  tray.excludedByRoiCount = Math.max(0, beforeAll.length - tray.count);
+  tray.excludedByRoiCount = tray.excludedDetections.length;
   tray.uncertainDetections = listUncertainDetections(tray.detections, threshold);
 }
 
@@ -874,7 +876,7 @@ async function persistActiveSessionNow() {
   const session = {
     scanId: e.scanId, timestamp: e.timestamp,
     label: e.label, notes: e.notes,
-    threshold: e.threshold, showOverlay: e.showOverlay, showNumbers: e.showNumbers, opacity: e.opacity,
+    threshold: e.threshold, showOverlay: e.showOverlay, showNumbers: e.showNumbers, overlayStyle: e.overlayStyle || 'boxes', opacity: e.opacity,
     mode: e.mode, activeIndex: e.activeIndex, awaitingTray: e.awaitingTray,
     targetCount: Number(e.targetCount) > 0 ? Number(Number(e.targetCount).toFixed(1)) : null,
     trays: e.trays.map(trayToSession)
@@ -901,6 +903,7 @@ async function restoreEditorFromSession(session) {
   e.threshold = clamp(Number(session.threshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
   e.showOverlay = session.showOverlay !== false;
   e.showNumbers = session.showNumbers !== false;
+  e.overlayStyle = session.overlayStyle === 'dots' ? 'dots' : (session.overlayStyle === 'boxes' ? 'boxes' : (state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes'));
   e.opacity = clamp(Number(session.opacity ?? 1), 0, 1);
   e.mode = ['identify', 'half', 'roi'].includes(session.mode) ? session.mode : 'adjust';
   e.targetCount = Number(session.targetCount) > 0 ? Number(Number(session.targetCount).toFixed(1)) : null;
@@ -1158,8 +1161,9 @@ function buildScanView() {
     ),
     el('div', { class: 'panel-body display-controls' },
       el('div', { class: 'toggle-row' },
-        dom.overlayToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-overlay', 'aria-pressed': 'true', on: { click: () => toggleShowOverlay() } }, icon('eye', 17), el('span', { text: 'Show overlay' })),
-        dom.numbersToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-numbers', 'aria-pressed': 'true', on: { click: () => toggleShowNumbers() } }, icon('hash', 17), el('span', { text: 'Show numbers' }))
+        dom.overlayToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-overlay', 'aria-pressed': 'true', on: { click: () => toggleShowOverlay() } }, icon('eye', 16), el('span', { text: 'Show overlay' })),
+        dom.numbersToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-numbers', 'aria-pressed': 'true', on: { click: () => toggleShowNumbers() } }, icon('hash', 16), el('span', { text: 'Show numbers' })),
+        dom.markerStyleToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-marker-style', 'aria-pressed': 'false', on: { click: () => toggleMarkerStyle() } }, icon('dot', 16), el('span', { text: 'Center dots' }))
       ),
       el('div', { class: 'slider-field' },
         el('div', { class: 'slider-label-row' },
@@ -1258,8 +1262,10 @@ function syncViewerOptions() {
   const active = activeTray();
   state.viewer.setOptions({
     detections: active ? active.detections : [],
+    excludedDetections: active ? (active.excludedDetections || []) : [],
     showOverlay: e.showOverlay,
     showNumbers: e.showNumbers,
+    markerStyle: e.overlayStyle || 'boxes',
     opacity: e.opacity,
     selectedId: e.mode === 'identify' ? e.selectedDetectionId : null,
     reviewId: e.reviewDetectionId || null,
@@ -1418,6 +1424,11 @@ function updateEditorChrome() {
   if (dom.numbersToggle) {
     dom.numbersToggle.classList.toggle('active', e.showNumbers);
     dom.numbersToggle.setAttribute('aria-pressed', String(e.showNumbers));
+  }
+  if (dom.markerStyleToggle) {
+    const isDots = e.overlayStyle === 'dots';
+    dom.markerStyleToggle.classList.toggle('active', isDots);
+    dom.markerStyleToggle.setAttribute('aria-pressed', String(isDots));
   }
   if (dom.opacityRange) dom.opacityRange.value = String(Math.round(e.opacity * 100));
   if (dom.opacityValue) dom.opacityValue.textContent = `${Math.round(e.opacity * 100)}%`;
@@ -1688,6 +1699,27 @@ function toggleShowOverlay() {
 
 function toggleShowNumbers() {
   state.editor.showNumbers = !state.editor.showNumbers;
+  state.editor._numbersBeforeDots = false;
+  syncViewerOptions();
+  updateEditorChrome();
+  persistDebounced();
+}
+
+function toggleMarkerStyle() {
+  const e = state.editor;
+  const nextStyle = e.overlayStyle === 'dots' ? 'boxes' : 'dots';
+  e.overlayStyle = nextStyle;
+  if (nextStyle === 'dots') {
+    if (e.showNumbers) {
+      e._numbersBeforeDots = true;
+      e.showNumbers = false;
+    }
+  } else if (e._numbersBeforeDots) {
+    e.showNumbers = true;
+    e._numbersBeforeDots = false;
+  }
+  state.prefs = { ...(state.prefs || {}), overlayStyle: nextStyle };
+  db.savePreferences({ overlayStyle: nextStyle }).catch(() => {});
   syncViewerOptions();
   updateEditorChrome();
   persistDebounced();
@@ -2811,7 +2843,7 @@ async function saveScanNow() {
     toast(msg, 'error', 6500);
     if (state.editor.trays.length) {
       // Keep the in-memory count; make sure the active-session save still happens for recovery.
-      db.saveActiveSession({ scanId: state.editor.scanId, timestamp: state.editor.timestamp, label: state.editor.label, notes: state.editor.notes, threshold: state.editor.threshold, showOverlay: state.editor.showOverlay, showNumbers: state.editor.showNumbers, opacity: state.editor.opacity, mode: state.editor.mode, activeIndex: state.editor.activeIndex, awaitingTray: state.editor.awaitingTray, trays: state.editor.trays.map(trayToSession) }).catch(() => {});
+      db.saveActiveSession({ scanId: state.editor.scanId, timestamp: state.editor.timestamp, label: state.editor.label, notes: state.editor.notes, threshold: state.editor.threshold, showOverlay: state.editor.showOverlay, showNumbers: state.editor.showNumbers, overlayStyle: state.editor.overlayStyle || 'boxes', opacity: state.editor.opacity, mode: state.editor.mode, activeIndex: state.editor.activeIndex, awaitingTray: state.editor.awaitingTray, trays: state.editor.trays.map(trayToSession) }).catch(() => {});
     }
     return null;
   } finally {
@@ -2882,6 +2914,10 @@ async function openScanInEditor(scan) {
   setBusy('Opening saved scan…');
   try {
     const e = newEditor();
+    if (state.prefs?.overlayStyle === 'dots') {
+      e.overlayStyle = 'dots';
+      e.showNumbers = false;
+    }
     e.scanId = scan.id;
     e.timestamp = scan.timestamp;
     e.label = scan.label || '';
@@ -2952,7 +2988,7 @@ function exportCurrentPng() {
   if (!active) { toast('No active tray to export.', 'info'); return; }
   if (!active.sourceCanvas || !state.viewer) { toast('This tray has no full-resolution photo to export.', 'info'); return; }
   try {
-    const canvas = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, includeSelection: false });
+    const canvas = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, markerStyle: state.editor.overlayStyle || 'boxes', includeSelection: false });
     canvasToPngBlob(canvas).then((blob) => {
       const name = `${safeFilenamePart(state.editor.label || 'beanscanner')}-${localDateKey()}-${active.count}pills.png`;
       downloadBlob(blob, name);
@@ -2970,16 +3006,21 @@ async function exportScanPng(scan) {
     const canvas = await blobToCanvas(tray.originalPhoto);
     const raw = deserializeRawDetections(tray.rawDetections || [], { prefix: tray.id || 'det' });
     const threshold = clamp(Number(scan.confidenceThreshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
-    const visible = visibleDetections(raw, threshold);
+    const visibleAll = visibleDetections(raw, threshold, null);
+    const visible = tray.roi ? visibleDetections(raw, threshold, tray.roi) : visibleAll;
+    const includedIds = new Set(visible.map((d) => d.id));
+    const excludedDetections = tray.roi ? visibleAll.filter((d) => !includedIds.has(d.id)) : [];
     const out = document.createElement('canvas');
     out.width = canvas.width;
     out.height = canvas.height;
     const ctx = out.getContext('2d');
     ctx.drawImage(canvas, 0, 0);
-    if (visible.length) {
+    if (visible.length || excludedDetections.length) {
+      const markerStyle = state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes';
       drawOverlayToContext(ctx, {
-        width: out.width, height: out.height, detections: visible,
-        showNumbers: true, opacity: 1, selectedId: null,
+        width: out.width, height: out.height, detections: visible, excludedDetections,
+        showNumbers: markerStyle !== 'dots', markerStyle, opacity: 1, selectedId: null,
+        threshold, roi: tray.roi || null,
         viewScale: 1200 / Math.max(out.width, out.height),
         clear: false
       });
@@ -2996,7 +3037,7 @@ async function shareCurrentPng() {
   const active = activeTray();
   if (!active || !active.sourceCanvas || !state.viewer) { toast('No active tray photo to share.', 'info'); return; }
   try {
-    const canvas = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, includeSelection: false });
+    const canvas = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, markerStyle: state.editor.overlayStyle || 'boxes', includeSelection: false });
     const blob = await canvasToPngBlob(canvas);
     const filename = `${safeFilenamePart(state.editor.label || 'beanscanner')}-${localDateKey()}-${active.count}pills.png`;
     await shareOrDownloadBlob({ blob, filename, title: `BeanScanner.ca · ${active.count} pills`, downloadBlob });
@@ -3032,7 +3073,7 @@ async function exportCurrentPdf() {
   try {
     let jpeg = null;
     if (active.sourceCanvas && state.viewer) {
-      const annotated = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, includeSelection: false });
+      const annotated = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, markerStyle: state.editor.overlayStyle || 'boxes', includeSelection: false });
       try { jpeg = await canvasToJpegBytes(annotated); } finally { releaseCanvas(annotated); }
     }
     const e = state.editor;
@@ -3074,16 +3115,20 @@ async function exportScanPdf(scan) {
       const canvas = await blobToCanvas(tray.originalPhoto);
       const raw = deserializeRawDetections(tray.rawDetections || [], { prefix: tray.id || 'det' });
       const threshold = clamp(Number(scan.confidenceThreshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
-      const visible = visibleDetections(raw, threshold, tray.roi || null);
+      const visibleAll = visibleDetections(raw, threshold, null);
+      const visible = tray.roi ? visibleDetections(raw, threshold, tray.roi) : visibleAll;
+      const includedIds = new Set(visible.map((d) => d.id));
+      const excludedDetections = tray.roi ? visibleAll.filter((d) => !includedIds.has(d.id)) : [];
       const out = document.createElement('canvas');
       out.width = canvas.width;
       out.height = canvas.height;
       const ctx = out.getContext('2d');
       ctx.drawImage(canvas, 0, 0);
-      if (visible.length) {
+      if (visible.length || excludedDetections.length) {
+        const markerStyle = state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes';
         drawOverlayToContext(ctx, {
-          width: out.width, height: out.height, detections: visible,
-          showNumbers: true, opacity: 1, selectedId: null, threshold, roi: tray.roi || null,
+          width: out.width, height: out.height, detections: visible, excludedDetections,
+          showNumbers: markerStyle !== 'dots', markerStyle, opacity: 1, selectedId: null, threshold, roi: tray.roi || null,
           viewScale: 1200 / Math.max(out.width, out.height),
           clear: false
         });
@@ -3532,6 +3577,10 @@ async function enterApp() {
     initAutoLockListeners();
     initKeyboardShortcuts();
     state.prefs = await db.getPreferences();
+    if (state.prefs?.overlayStyle === 'dots' && !state.editor.trays.length) {
+      state.editor.overlayStyle = 'dots';
+      state.editor.showNumbers = false;
+    }
     state.pinRecord = await db.getPinRecord();
     state.vaultRecord = await db.getVaultRecord();
     await refreshData();

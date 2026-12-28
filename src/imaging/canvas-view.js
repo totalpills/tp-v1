@@ -72,88 +72,158 @@ function drawRoiMask(ctx, roi, width, height, s, colors) {
  */
 export function drawOverlayToContext(ctx, opts = {}) {
   const {
-    width, height, detections = [], showNumbers = true, opacity = 1,
+    width, height, detections = [], excludedDetections = [], showNumbers = true, opacity = 1,
     selectedId = null, reviewId = null, threshold = CONFIDENCE_DEFAULT,
-    roi = null, viewScale = 1, clear = true
+    roi = null, viewScale = 1, clear = true, markerStyle = 'boxes'
   } = opts;
   if (clear) ctx.clearRect(0, 0, width, height);
   if (opacity <= 0) return;
-  if (!detections.length && !roi) return;
+  if (!detections.length && !excludedDetections.length && !roi) return;
 
   const colors = readOverlayColors();
   const s = Math.max(0.0001, viewScale || 1);
   const clampedOpacity = clamp(opacity, 0, 1);
+  const dotsOnly = markerStyle === 'dots';
 
   if (roi) {
     drawRoiMask(ctx, roi, width, height, s, colors);
   }
-  if (!detections.length) return;
+  if (!detections.length && !excludedDetections.length) return;
 
-  const mins = detections.map((d) => Math.min(detectionWidth(d), detectionHeight(d))).filter((v) => v > 0);
+  const allForScale = detections.length ? detections : excludedDetections;
+  const mins = allForScale.map((d) => Math.min(detectionWidth(d), detectionHeight(d))).filter((v) => v > 0);
   const medMin = median(mins) || 40;
   const screenFont = clamp(medMin * s * 0.32, 10, 20);
   const fontSize = screenFont / s;
   const badgeRadius = Math.min(fontSize * 0.72, medMin * 0.46);
   const baseLine = clamp(medMin * s * 0.045, 1.6, 3.5) / s;
+  const dotRadius = Math.min(clamp(medMin * s * 0.14, 4.5, 9.5) / s, medMin * 0.34);
 
   ctx.save();
   ctx.globalAlpha = clampedOpacity;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  for (const d of detections) {
-    const selected = Boolean(selectedId && d.id === selectedId);
-    const isReview = Boolean(reviewId && d.id === reviewId);
-    const half = isHalfDetection(d);
-    const uncertain = isUncertainDetection(d, threshold);
-    const outlier = Boolean(d.outlier);
-    const w = detectionWidth(d);
-    const h = detectionHeight(d);
-    const stroke = selected
-      ? colors.selected
-      : half
-        ? colors.half
-        : outlier
-          ? colors.outlier
-          : d.manual
-            ? colors.manual
-            : colors.ai;
-    const fill = selected
-      ? colors.fillSelected
-      : half
-        ? colors.fillHalf
-        : d.manual
-          ? colors.fillManual
-          : colors.fillAi;
-
-    if ((uncertain || isReview) && !selected) {
+  if (excludedDetections.length) {
+    for (const d of excludedDetections) {
+      const cx = (d.x1 + d.x2) / 2;
+      const cy = (d.y1 + d.y2) / 2;
       ctx.save();
-      const pad = baseLine * 2.2;
-      roundRectPath(ctx, d.x1 - pad, d.y1 - pad, w + pad * 2, h + pad * 2, Math.min(w, h) * 0.22);
-      ctx.strokeStyle = colors.uncertain;
-      ctx.lineWidth = isReview ? baseLine * 1.45 : baseLine * 0.95;
-      ctx.setLineDash([baseLine * 3, baseLine * 2.2]);
-      if (isReview) {
-        ctx.shadowColor = colors.uncertain;
-        ctx.shadowBlur = baseLine * 5;
-      }
+      ctx.beginPath();
+      ctx.arc(cx, cy, dotRadius, 0, Math.PI * 2);
+      ctx.fillStyle = '#090b10';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.lineWidth = Math.max(baseLine * 0.75, 1.2 / s);
       ctx.stroke();
       ctx.restore();
     }
+  }
 
-    ctx.save();
-    if (selected) {
-      ctx.shadowColor = colors.selected;
-      ctx.shadowBlur = baseLine * 5;
+  if (!dotsOnly) {
+    for (const d of detections) {
+      const selected = Boolean(selectedId && d.id === selectedId);
+      const isReview = Boolean(reviewId && d.id === reviewId);
+      const half = isHalfDetection(d);
+      const uncertain = isUncertainDetection(d, threshold);
+      const outlier = Boolean(d.outlier);
+      const w = detectionWidth(d);
+      const h = detectionHeight(d);
+      const stroke = selected
+        ? colors.selected
+        : half
+          ? colors.half
+          : outlier
+            ? colors.outlier
+            : d.manual
+              ? colors.manual
+              : colors.ai;
+      const fill = selected
+        ? colors.fillSelected
+        : half
+          ? colors.fillHalf
+          : d.manual
+            ? colors.fillManual
+            : colors.fillAi;
+
+      if ((uncertain || isReview) && !selected) {
+        ctx.save();
+        const pad = baseLine * 2.2;
+        roundRectPath(ctx, d.x1 - pad, d.y1 - pad, w + pad * 2, h + pad * 2, Math.min(w, h) * 0.22);
+        ctx.strokeStyle = colors.uncertain;
+        ctx.lineWidth = isReview ? baseLine * 1.45 : baseLine * 0.95;
+        ctx.setLineDash([baseLine * 3, baseLine * 2.2]);
+        if (isReview) {
+          ctx.shadowColor = colors.uncertain;
+          ctx.shadowBlur = baseLine * 5;
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      if (selected) {
+        ctx.shadowColor = colors.selected;
+        ctx.shadowBlur = baseLine * 5;
+      }
+      roundRectPath(ctx, d.x1, d.y1, w, h, Math.min(w, h) * 0.16);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = selected ? baseLine * 1.35 : baseLine;
+      if ((outlier || half) && !selected) ctx.setLineDash([baseLine * 3.4, baseLine * 2.6]);
+      ctx.stroke();
+      ctx.restore();
     }
-    roundRectPath(ctx, d.x1, d.y1, w, h, Math.min(w, h) * 0.16);
-    ctx.fillStyle = fill;
-    ctx.fill();
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = selected ? baseLine * 1.35 : baseLine;
-    if ((outlier || half) && !selected) ctx.setLineDash([baseLine * 3.4, baseLine * 2.6]);
-    ctx.stroke();
-    ctx.restore();
+  } else if (!showNumbers) {
+    for (const d of detections) {
+      const selected = Boolean(selectedId && d.id === selectedId);
+      const isReview = Boolean(reviewId && d.id === reviewId);
+      const half = isHalfDetection(d);
+      const uncertain = isUncertainDetection(d, threshold);
+      const outlier = Boolean(d.outlier);
+      const cx = (d.x1 + d.x2) / 2;
+      const cy = (d.y1 + d.y2) / 2;
+      const stroke = selected
+        ? colors.selected
+        : half
+          ? colors.half
+          : outlier
+            ? colors.outlier
+            : d.manual
+              ? colors.manual
+              : colors.ai;
+      const r = selected ? dotRadius * 1.3 : dotRadius;
+
+      if ((uncertain || isReview) && !selected) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + baseLine * 2.1, 0, Math.PI * 2);
+        ctx.strokeStyle = colors.uncertain;
+        ctx.lineWidth = isReview ? baseLine * 1.35 : baseLine * 0.9;
+        ctx.setLineDash([baseLine * 2.6, baseLine * 2]);
+        if (isReview) {
+          ctx.shadowColor = colors.uncertain;
+          ctx.shadowBlur = baseLine * 5;
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      if (selected) {
+        ctx.shadowColor = colors.selected;
+        ctx.shadowBlur = baseLine * 5;
+      }
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = stroke;
+      ctx.fill();
+      ctx.strokeStyle = colors.numberBg;
+      ctx.lineWidth = Math.max(baseLine * 0.9, 1.4 / s);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   if (showNumbers) {
@@ -162,22 +232,46 @@ export function drawOverlayToContext(ctx, opts = {}) {
     ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif`;
     for (const d of detections) {
       const selected = Boolean(selectedId && d.id === selectedId);
+      const isReview = Boolean(reviewId && d.id === reviewId);
       const half = isHalfDetection(d);
+      const uncertain = isUncertainDetection(d, threshold);
       const outlier = Boolean(d.outlier);
       const stroke = selected ? colors.selected : half ? colors.half : outlier ? colors.outlier : d.manual ? colors.manual : colors.ai;
       const cx = (d.x1 + d.x2) / 2;
       const cy = (d.y1 + d.y2) / 2;
       const label = half ? `${d.number ?? ''}½` : String(d.number ?? '');
       const radius = half ? badgeRadius * 1.18 : badgeRadius;
+
+      if (dotsOnly && (uncertain || isReview) && !selected) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius + baseLine * 2, 0, Math.PI * 2);
+        ctx.strokeStyle = colors.uncertain;
+        ctx.lineWidth = isReview ? baseLine * 1.35 : baseLine * 0.9;
+        ctx.setLineDash([baseLine * 2.6, baseLine * 2]);
+        if (isReview) {
+          ctx.shadowColor = colors.uncertain;
+          ctx.shadowBlur = baseLine * 5;
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      if (dotsOnly && selected) {
+        ctx.shadowColor = colors.selected;
+        ctx.shadowBlur = baseLine * 5;
+      }
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.fillStyle = colors.numberBg;
       ctx.fill();
       ctx.strokeStyle = stroke;
-      ctx.lineWidth = baseLine * 0.85;
+      ctx.lineWidth = selected && dotsOnly ? baseLine * 1.25 : baseLine * 0.85;
       ctx.stroke();
       ctx.fillStyle = colors.numberText;
       ctx.fillText(label, cx, cy + fontSize * 0.04);
+      ctx.restore();
     }
   }
   ctx.restore();
@@ -205,8 +299,10 @@ export class DualCanvasViewer {
     this.view = { scale: 1, fitScale: 1, tx: 0, ty: 0, zoom: 1 };
     this.options = {
       detections: [],
+      excludedDetections: [],
       showOverlay: true,
       showNumbers: true,
+      markerStyle: 'boxes',
       opacity: 1,
       selectedId: null,
       reviewId: null,
@@ -344,7 +440,9 @@ export class DualCanvasViewer {
       width: this.imageWidth,
       height: this.imageHeight,
       detections: this.options.showOverlay ? this.options.detections : [],
+      excludedDetections: this.options.showOverlay ? this.options.excludedDetections : [],
       showNumbers: this.options.showNumbers,
+      markerStyle: this.options.markerStyle,
       opacity: this.options.opacity,
       selectedId: this.options.selectedId,
       reviewId: this.options.reviewId,
@@ -722,7 +820,7 @@ export class DualCanvasViewer {
   }
 
   /** Native-resolution composite of photo + overlay for PNG export. */
-  getAnnotatedCanvas({ showNumbers = true, includeSelection = false } = {}) {
+  getAnnotatedCanvas({ showNumbers = true, includeSelection = false, markerStyle = this.options.markerStyle } = {}) {
     if (!this.hasImage) return null;
     const c = document.createElement('canvas');
     c.width = this.imageWidth;
@@ -734,7 +832,9 @@ export class DualCanvasViewer {
       width: this.imageWidth,
       height: this.imageHeight,
       detections: this.options.detections,
+      excludedDetections: this.options.excludedDetections,
       showNumbers,
+      markerStyle,
       opacity: 1,
       selectedId: includeSelection ? this.options.selectedId : null,
       reviewId: null,

@@ -557,7 +557,7 @@ export async function setSetting(key, value) {
 
 export async function getPreferences() {
   const prefs = await getSetting('preferences', {});
-  return { retentionDays: 0, autoLockMinutes: 0, highResZoom: true, ...(prefs && typeof prefs === 'object' ? prefs : {}) };
+  return { retentionDays: 0, autoLockMinutes: 0, highResZoom: true, overlayStyle: 'boxes', ...(prefs && typeof prefs === 'object' ? prefs : {}) };
 }
 
 export async function savePreferences(patch) {

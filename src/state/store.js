@@ -19,6 +19,7 @@ export function newEditor() {
     threshold: CONFIDENCE_DEFAULT,
     showOverlay: true,
     showNumbers: true,
+    overlayStyle: 'boxes',
     opacity: 1,
     mode: 'adjust',
     selectedDetectionId: null,
@@ -45,7 +46,7 @@ export function createAppState(emptyStatsFn) {
     pwaState: null,
     pinRecord: { enabled: false },
     vaultRecord: { enabled: false },
-    prefs: { retentionDays: 0, autoLockMinutes: 0 },
+    prefs: { retentionDays: 0, autoLockMinutes: 0, overlayStyle: 'boxes' },
     scans: [],
     stats: emptyStatsFn(),
     customDrugs: [],
@@ -88,7 +89,12 @@ export function resetEditorState(state, { releaseCanvas, revokeEditorThumbUrls, 
     }
   }
   if (revokeEditorThumbUrls) revokeEditorThumbUrls();
-  state.editor = newEditor();
+  const nextEditor = newEditor();
+  if (state.prefs?.overlayStyle === 'dots') {
+    nextEditor.overlayStyle = 'dots';
+    nextEditor.showNumbers = false;
+  }
+  state.editor = nextEditor;
   state.identifyRequestSeq = (state.identifyRequestSeq || 0) + 1;
   if (cancelPersist) cancelPersist();
 }

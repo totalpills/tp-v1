@@ -29,6 +29,7 @@ export async function openLiveCameraModal({
   let stream = null;
   let modalClosed = false;
   let capturedCanvas = null;
+  let previewWrapEl = null;
   let videoEl = null;
   let liveOverlayCanvas = null;
   let liveCountPill = null;
@@ -36,6 +37,7 @@ export async function openLiveCameraModal({
   let stillnessFill = null;
   let autoShutterBtn = null;
   let liveOutlinesBtn = null;
+  let reticleEl = null;
   let errorText = null;
   let closeModal = null;
   let sampleTimer = null;
@@ -45,7 +47,35 @@ export async function openLiveCameraModal({
   let autoShutter = false;
   let liveOutlines = false;
   let outlineLoopToken = 0;
+  let outlineBusy = false;
   const stillnessTracker = createStillnessTracker({ requiredMs: 520, maxMotion: 3.8, minSharpness: 38 });
+
+  const syncPreviewAspect = () => {
+    if (!previewWrapEl || !videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+    previewWrapEl.style.aspectRatio = `${videoEl.videoWidth} / ${videoEl.videoHeight}`;
+  };
+
+  const getRenderedVideoRect = () => {
+    const dispW = Math.max(1, videoEl?.clientWidth || 1);
+    const dispH = Math.max(1, videoEl?.clientHeight || 1);
+    const vidW = Math.max(1, videoEl?.videoWidth || dispW);
+    const vidH = Math.max(1, videoEl?.videoHeight || dispH);
+    // Matches `.camera-video { object-fit: contain }` so 100% of the camera frame is visible.
+    const scale = Math.min(dispW / vidW, dispH / vidH);
+    const drawW = vidW * scale;
+    const drawH = vidH * scale;
+    return {
+      dispW,
+      dispH,
+      vidW,
+      vidH,
+      scale,
+      drawW,
+      drawH,
+      offX: (dispW - drawW) / 2,
+      offY: (dispH - drawH) / 2
+    };
+  };
 
   const captureFullFrame = () => {
     if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return false;
@@ -66,51 +96,70 @@ export async function openLiveCameraModal({
       liveOverlayCanvas.hidden = true;
     }
     if (liveCountPill) liveCountPill.hidden = true;
+    if (reticleEl) reticleEl.classList.remove('is-dimmed');
   };
 
   const drawLiveOutlines = (detections, srcW, srcH) => {
     if (!liveOverlayCanvas || !videoEl) return;
-    const dispW = Math.max(1, videoEl.clientWidth);
-    const dispH = Math.max(1, videoEl.clientHeight);
-    if (liveOverlayCanvas.width !== dispW || liveOverlayCanvas.height !== dispH) {
-      liveOverlayCanvas.width = dispW;
-      liveOverlayCanvas.height = dispH;
+    const rect = getRenderedVideoRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.max(1, Math.round(rect.dispW * dpr));
+    const targetH = Math.max(1, Math.round(rect.dispH * dpr));
+    if (liveOverlayCanvas.width !== targetW || liveOverlayCanvas.height !== targetH) {
+      liveOverlayCanvas.width = targetW;
+      liveOverlayCanvas.height = targetH;
     }
     const ctx = liveOverlayCanvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, dispW, dispH);
-    // Match video object-fit: cover mapping.
-    const coverScale = Math.max(dispW / srcW, dispH / srcH);
-    const drawW = srcW * coverScale;
-    const drawH = srcH * coverScale;
-    const offX = (dispW - drawW) / 2;
-    const offY = (dispH - drawH) / 2;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.dispW, rect.dispH);
+
+    // Map preview-canvas coords (srcW x srcH) directly onto the exact visible video rect.
+    const sx = rect.drawW / Math.max(1, srcW);
+    const sy = rect.drawH / Math.max(1, srcH);
 
     ctx.save();
-    ctx.strokeStyle = 'rgba(34, 197, 94, 0.92)';
-    ctx.fillStyle = 'rgba(34, 197, 94, 0.14)';
-    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     for (const d of detections) {
-      const x = d.x1 * coverScale + offX;
-      const y = d.y1 * coverScale + offY;
-      const w = (d.x2 - d.x1) * coverScale;
-      const h = (d.y2 - d.y1) * coverScale;
+      const x = d.x1 * sx + rect.offX;
+      const y = d.y1 * sy + rect.offY;
+      const w = (d.x2 - d.x1) * sx;
+      const h = (d.y2 - d.y1) * sy;
+      const r = Math.min(w, h) * 0.22;
+      // Subtle dark outer halo for contrast on white/bright trays
       ctx.beginPath();
-      ctx.roundRect?.(x, y, w, h, Math.min(w, h) * 0.2);
-      if (!ctx.roundRect) ctx.rect(x, y, w, h);
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+      else ctx.rect(x, y, w, h);
+      ctx.fillStyle = 'rgba(34, 197, 94, 0.12)';
       ctx.fill();
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = 'rgba(5, 10, 18, 0.65)';
       ctx.stroke();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.96)';
+      ctx.stroke();
+
+      // Crisp center dot so dense touching pills stay legible at a glance
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(2, Math.min(3.5, Math.min(w, h) * 0.14)), 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(74, 222, 128, 0.95)';
+      ctx.fill();
     }
     ctx.restore();
     liveOverlayCanvas.hidden = false;
+    if (reticleEl) reticleEl.classList.add('is-dimmed');
     if (liveCountPill) {
       liveCountPill.hidden = false;
-      liveCountPill.textContent = `Live: ~${detections.length} pill${detections.length === 1 ? '' : 's'} · tap to freeze`;
+      liveCountPill.textContent = `Live: ~${detections.length} pill${detections.length === 1 ? '' : 's'} · tap to capture`;
     }
   };
 
   const stopOutlineLoop = () => {
     outlineLoopToken += 1;
+    outlineBusy = false;
     if (previewCanvas) {
       releaseCanvas(previewCanvas);
       previewCanvas = null;
@@ -124,8 +173,9 @@ export async function openLiveCameraModal({
     const myToken = outlineLoopToken;
     const tick = async () => {
       while (!modalClosed && liveOutlines && myToken === outlineLoopToken) {
-        if (videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-          const maxSide = 640;
+        let inferMs = 0;
+        if (videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0 && videoEl.readyState >= 2) {
+          const maxSide = 480;
           const sc = Math.min(1, maxSide / Math.max(videoEl.videoWidth, videoEl.videoHeight));
           const pw = Math.max(32, Math.round(videoEl.videoWidth * sc));
           const ph = Math.max(32, Math.round(videoEl.videoHeight * sc));
@@ -137,17 +187,24 @@ export async function openLiveCameraModal({
           const pctx = previewCanvas.getContext('2d');
           if (pctx) {
             pctx.drawImage(videoEl, 0, 0, pw, ph);
+            outlineBusy = true;
+            const t0 = performance.now();
             try {
               const res = await detector.detectPreview(previewCanvas, { threshold });
+              inferMs = performance.now() - t0;
               if (!modalClosed && liveOutlines && myToken === outlineLoopToken) {
                 drawLiveOutlines(res?.detections || [], pw, ph);
               }
             } catch (_) {
               /* ignore transient preview inference errors */
+            } finally {
+              outlineBusy = false;
             }
           }
         }
-        await new Promise((resolve) => setTimeout(resolve, 240));
+        // Adaptive pacing: give the main thread & video compositor breathing room on slower devices.
+        const delayMs = Math.min(900, Math.max(260, Math.round(inferMs * 0.65)));
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     };
     tick();
@@ -156,7 +213,7 @@ export async function openLiveCameraModal({
   const stopSampler = () => {
     stopOutlineLoop();
     if (sampleTimer !== null) {
-      clearInterval(sampleTimer);
+      clearTimeout(sampleTimer);
       sampleTimer = null;
     }
     if (sampleCanvas) {
@@ -180,39 +237,48 @@ export async function openLiveCameraModal({
   const startSampler = () => {
     stopSampler();
     sampleCanvas = document.createElement('canvas');
-    sampleCanvas.width = 160;
-    sampleCanvas.height = 120;
-    sampleTimer = setInterval(() => {
-      if (modalClosed || !videoEl || !videoEl.videoWidth || !sampleCanvas) return;
-      const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      try {
-        ctx.drawImage(videoEl, 0, 0, sampleCanvas.width, sampleCanvas.height);
-        const frame = ctx.getImageData(0, 0, sampleCanvas.width, sampleCanvas.height);
-        const metrics = analyzeLiveFrame(frame.data, sampleCanvas.width, sampleCanvas.height, prevGray);
-        prevGray = metrics.gray;
-        if (qualityPill) {
-          qualityPill.hidden = false;
-          qualityPill.textContent = metrics.label;
-          qualityPill.classList.toggle('is-ok', metrics.tone === 'ok');
-          qualityPill.classList.toggle('is-warn', metrics.tone !== 'ok');
-        }
-        if (autoShutter) {
-          const state = stillnessTracker.update(metrics, Date.now());
-          if (stillnessFill) {
-            stillnessFill.style.transform = `scaleX(${state.progress.toFixed(3)})`;
+    sampleCanvas.width = 96;
+    sampleCanvas.height = 72;
+
+    const runSample = () => {
+      if (modalClosed || !sampleCanvas) return;
+      if (!outlineBusy && videoEl && videoEl.videoWidth > 0 && videoEl.readyState >= 2) {
+        const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          try {
+            ctx.drawImage(videoEl, 0, 0, sampleCanvas.width, sampleCanvas.height);
+            const frame = ctx.getImageData(0, 0, sampleCanvas.width, sampleCanvas.height);
+            const metrics = analyzeLiveFrame(frame.data, sampleCanvas.width, sampleCanvas.height, prevGray);
+            prevGray = metrics.gray;
+            if (qualityPill) {
+              qualityPill.hidden = false;
+              qualityPill.textContent = metrics.label;
+              qualityPill.classList.toggle('is-ok', metrics.tone === 'ok');
+              qualityPill.classList.toggle('is-warn', metrics.tone !== 'ok');
+            }
+            if (autoShutter) {
+              const state = stillnessTracker.update(metrics, Date.now());
+              if (stillnessFill) {
+                stillnessFill.style.transform = `scaleX(${state.progress.toFixed(3)})`;
+              }
+              if (state.triggered && captureFullFrame()) {
+                stopSampler();
+                closeModal?.('capture');
+                return;
+              }
+            } else if (stillnessFill) {
+              stillnessFill.style.transform = 'scaleX(0)';
+            }
+          } catch (_) {
+            /* ignore transient frame read errors */
           }
-          if (state.triggered && captureFullFrame()) {
-            stopSampler();
-            closeModal?.('capture');
-          }
-        } else if (stillnessFill) {
-          stillnessFill.style.transform = 'scaleX(0)';
         }
-      } catch (_) {
-        /* ignore transient frame read errors */
       }
-    }, 160);
+      // Run faster (200 ms) only when auto-shutter needs stillness tracking; otherwise 400 ms keeps video smooth.
+      sampleTimer = setTimeout(runSample, autoShutter ? 200 : 400);
+    };
+
+    sampleTimer = setTimeout(runSample, 180);
     if (liveOutlines) startOutlineLoop();
   };
 
@@ -229,11 +295,13 @@ export async function openLiveCameraModal({
   const canPreviewOutlines = Boolean(detector && typeof detector.detectPreview === 'function');
 
   const body = el('div', { class: 'camera-modal-body' },
-    el('div', { class: 'camera-preview-wrap' },
+    previewWrapEl = el('div', { class: 'camera-preview-wrap' },
       videoEl = el('video', {
         class: 'camera-video', autoplay: true, playsinline: true, muted: true,
         'aria-label': 'Live camera preview',
         on: {
+          loadedmetadata: () => syncPreviewAspect(),
+          resize: () => syncPreviewAspect(),
           click: () => {
             if (liveOutlines && captureFullFrame()) {
               stopSampler();
@@ -243,12 +311,12 @@ export async function openLiveCameraModal({
         }
       }),
       liveOverlayCanvas = el('canvas', { class: 'camera-live-overlay', hidden: true, 'aria-hidden': 'true' }),
-      el('div', { class: 'camera-reticle', 'aria-hidden': 'true' },
+      reticleEl = el('div', { class: 'camera-reticle', 'aria-hidden': 'true' },
         el('span', { class: 'reticle-corner reticle-tl' }),
         el('span', { class: 'reticle-corner reticle-tr' }),
         el('span', { class: 'reticle-corner reticle-bl' }),
         el('span', { class: 'reticle-corner reticle-br' }),
-        el('span', { class: 'reticle-caption', text: 'Center tray inside guide' })
+        el('span', { class: 'reticle-caption', text: 'Full view captured – keep pills inside frame' })
       ),
       qualityPill = el('div', { class: 'camera-quality-pill', id: 'camera-quality-pill', role: 'status', 'aria-live': 'polite', hidden: true, text: 'Checking view…' }),
       liveCountPill = el('div', { class: 'camera-live-count-pill', id: 'camera-live-count-pill', hidden: true }),
@@ -328,7 +396,12 @@ export async function openLiveCameraModal({
         try {
           const acquired = await navigator.mediaDevices.getUserMedia({
             audio: false,
-            video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 4096 } }
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30, max: 30 }
+            }
           });
           if (modalClosed) {
             try { acquired.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
@@ -337,6 +410,7 @@ export async function openLiveCameraModal({
           stream = acquired;
           videoEl.srcObject = stream;
           await videoEl.play().catch(() => {});
+          syncPreviewAspect();
           const spin = modal.querySelector('.camera-spinner');
           if (spin) spin.hidden = true;
           startSampler();
