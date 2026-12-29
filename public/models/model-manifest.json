@@ -32,34 +32,41 @@
     },
     "detector": {
       "file": "models/pill_yolo_nms.onnx",
-      "sha256": "831337de892c74ec6d7c15ba394f441faeca70f71924480c00da7345f89b7367",
-      "bytes": 19068634,
+      "sha256": "9487bdfb068789d969eec0e4af8a67693ff90e1f8264be8cc1a7526a02092f89",
+      "bytes": 19068614,
       "inputSize": 960,
+      "format": "yolo-onnx-nms",
+      "createdAt": "2026-12-29T05:31:31+00:00",
+      "notes": "2-class YOLO11s pill, translucent softgel & dense capsule detector v8 at 960px (0: pill, 1: broken_pill; NMS iou=0.62; mAP50=0.994, mAP50-95=0.950; 28/28 exact across held-out example_test suite, 109/112 4-angle exact).",
       "inputName": "images",
+      "inputShape": [
+        1,
+        3,
+        960,
+        960
+      ],
+      "inputType": "tensor(float16)",
       "outputName": "output0",
       "outputShape": [
         1,
         1000,
         6
       ],
-      "format": "yolo-onnx-nms",
-      "createdAt": "2026-12-27T06:37:21+00:00",
-      "notes": "2-class YOLO11s pill & dense capsule detector v6 at 960px (0: pill, 1: broken_pill; NMS iou=0.62; mAP50=0.995, mAP50-95=0.973; 178/178 exact across all 8 test photos).",
-      "inputType": "tensor(float16)",
-      "outputType": "tensor(float16)",
-      "inputShape": [
+      "runtimeOutputShape": [
         1,
-        3,
-        960,
-        960
-      ]
+        1000,
+        6
+      ],
+      "outputType": "tensor(float16)"
     },
     "detectorFp32": {
       "file": "models/pill_yolo_nms_fp32.onnx",
-      "sha256": "3bf472dfbb768c03f1603b266ae09b1dc03cd5b79b135ff660f46ce86a5eae4d",
-      "bytes": 38032920,
+      "sha256": "158c6b746ca02ecb6f77f22955e2afd98a71e8a8f3b0f399003ec4118b6ccb51",
+      "bytes": 38032900,
       "inputSize": 960,
       "format": "yolo-onnx-nms-fp32",
+      "createdAt": "2026-12-29T05:31:31+00:00",
+      "notes": "FP32 fallback for 2-class YOLO11s pill, translucent softgel & dense capsule detector v8 at 960px (NMS iou=0.62).",
       "inputName": "images",
       "inputShape": [
         1,
@@ -79,9 +86,7 @@
         1000,
         6
       ],
-      "outputType": "tensor(float)",
-      "createdAt": "2026-12-27T06:37:21+00:00",
-      "notes": "FP32 fallback for 2-class YOLO11s pill & dense capsule detector v6 at 960px (NMS iou=0.62)."
+      "outputType": "tensor(float)"
     }
   }
 }

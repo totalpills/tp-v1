@@ -2,7 +2,7 @@ import { clamp, uid } from '../utils/format.js';
 
 export const CONFIDENCE_MIN = 0.25;
 export const CONFIDENCE_MAX = 0.75;
-export const CONFIDENCE_DEFAULT = 0.45;
+export const CONFIDENCE_DEFAULT = 0.50;
 export const UNCERTAIN_SCORE_BAND = 0.18;
 
 export function median(values) {
@@ -435,7 +435,9 @@ export function suppressContainedSubDetections(
     maxAreaRatio = 0.60,
     straddleUnionThreshold = 0.88,
     straddleTop1Iou = 0.45,
-    straddleTop2Iou = 0.35
+    straddleTop2Iou = 0.35,
+    reverseMinScoreRatio = 0.75,
+    reverseMaxOtherIou = 0.25
   } = {}
 ) {
   if (!Array.isArray(detections) || detections.length < 2) return detections;
@@ -487,7 +489,7 @@ export function suppressContainedSubDetections(
       }
     }
 
-    if (!suppressed && (centerInCore || (top1Iou >= straddleTop1Iou && top2Iou >= straddleTop2Iou))) {
+    if (!suppressed && top1Iou >= straddleTop1Iou && (centerInCore || top2Iou >= straddleTop2Iou)) {
       // Check analytical 8x8 sample-grid union coverage by already-kept boxes (zero allocations).
       const bw = cand.x2 - cand.x1;
       const bh = cand.y2 - cand.y1;
@@ -511,7 +513,41 @@ export function suppressContainedSubDetections(
       }
     }
 
-    if (!suppressed) kept.push(cand);
+    if (!suppressed) {
+      // Safe reverse-containment for two-tone capsules where a single inner half-box
+      // scored slightly higher than the enclosing full-capsule box. Never remove kept
+      // boxes if >= 2 are contained (that indicates a phantom straddle box).
+      const containedIndices = [];
+      let otherOverlap = false;
+      for (let k = 0; k < kept.length; k++) {
+        const existing = kept[k];
+        const areaK = detectionArea(existing);
+        const ix1 = Math.max(existing.x1, cand.x1);
+        const iy1 = Math.max(existing.y1, cand.y1);
+        const ix2 = Math.min(existing.x2, cand.x2);
+        const iy2 = Math.min(existing.y2, cand.y2);
+        const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+        if (inter <= 0) continue;
+        if (areaK <= areaB * maxAreaRatio && inter / areaK >= containmentThreshold) {
+          containedIndices.push(k);
+        } else {
+          const union = areaK + areaB - inter;
+          const boxIou = union > 0 ? inter / union : 0;
+          if (boxIou >= reverseMaxOtherIou) otherOverlap = true;
+        }
+      }
+      if (containedIndices.length >= 2) {
+        // Phantom box wrapping two or more distinct pills.
+        suppressed = true;
+      } else if (
+        containedIndices.length === 1 &&
+        !otherOverlap &&
+        cand.score >= kept[containedIndices[0]].score * reverseMinScoreRatio
+      ) {
+        kept.splice(containedIndices[0], 1);
+      }
+      if (!suppressed) kept.push(cand);
+    }
   }
   return kept;
 }
@@ -684,19 +720,22 @@ export function mergeTiledDetections(
   tileBatches,
   imageW,
   imageH,
-  { iouThreshold = 0.58, maxDetections = 1000, edgeMargin = 4 } = {}
+  { iouThreshold = 0.58, maxDetections = 1000, edgeMargin = null } = {}
 ) {
   const combined = [];
   for (const batch of tileBatches || []) {
     const tile = batch?.tile;
     const dets = batch?.detections || [];
     if (!tile) continue;
+    const margin = Number.isFinite(edgeMargin)
+      ? edgeMargin
+      : Math.max(4, Math.round(Math.min(tile.tw, tile.th) * 0.006));
     for (const d of dets) {
       if (!d || d.removed) continue;
-      const clippedLeft = tile.tx1 > 0 && d.x1 <= tile.tx1 + edgeMargin;
-      const clippedRight = tile.tx2 < imageW && d.x2 >= tile.tx2 - edgeMargin;
-      const clippedTop = tile.ty1 > 0 && d.y1 <= tile.ty1 + edgeMargin;
-      const clippedBottom = tile.ty2 < imageH && d.y2 >= tile.ty2 - edgeMargin;
+      const clippedLeft = tile.tx1 > 0 && d.x1 <= tile.tx1 + margin;
+      const clippedRight = tile.tx2 < imageW && d.x2 >= tile.tx2 - margin;
+      const clippedTop = tile.ty1 > 0 && d.y1 <= tile.ty1 + margin;
+      const clippedBottom = tile.ty2 < imageH && d.y2 >= tile.ty2 - margin;
       if (clippedLeft || clippedRight || clippedTop || clippedBottom) continue;
       combined.push(d);
     }

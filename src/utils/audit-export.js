@@ -48,7 +48,7 @@ export function buildScansCsv(scans = []) {
       target !== null ? formatTabletNumber(target) : '',
       variance === '' ? '' : formatTabletNumber(variance),
       Number(s.trayCount || s.trays?.length || 1),
-      Number(s.confidenceThreshold ?? 0.45).toFixed(2),
+      Number(s.confidenceThreshold ?? 0.50).toFixed(2),
       s.notes || ''
     ];
     lines.push(row.map((cell, idx) => {

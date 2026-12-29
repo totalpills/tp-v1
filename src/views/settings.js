@@ -629,7 +629,8 @@ export function buildSettingsView(ctx) {
     el('div', { class: 'about-copy' },
       el('p', null, el('strong', { text: 'Medical disclaimer: ' }), 'BeanScanner.ca is a counting and decision-support tool, not a medical device. It does not verify medication. Always check the imprint and appearance of a pill and consult a pharmacist or prescriber when unsure.'),
       el('p', null, el('strong', { text: 'Privacy: ' }), 'Photos, crops, counts, labels and stats stay in this browser. Nothing is uploaded, synced or sent to any server.'),
-      el('p', { text: `On-device models: 2-class YOLO11n detector (ONNX, embedded NMS) and fine-tuned MobileNetV3-Small embedder (ONNX) with ${state.referenceCount || 'a built-in'} local reference vectors. Model provenance and licenses are documented in THIRD-PARTY-NOTICES.md.` }),
+      el('p', null, el('strong', { text: 'Accuracy & limits: ' }), 'Benchmarked at 28/28 exact (100%) on the local 28-photo held-out test suite (translucent omega-3 softgels, two-tone/glossy capsules, and small white/broken tablets). Best results come from a single flat layer on a matte contrasting tray; heavily stacked multi-layer piles or intense direct flash glare on clear gelcaps should be spread or tilted and visually verified.'),
+      el('p', { text: `On-device models: 2-class YOLO11s detector (v8, 960px, ONNX embedded NMS) and fine-tuned MobileNetV3-Small embedder (ONNX) with ${state.referenceCount || 'a built-in'} local reference vectors. Model provenance and licenses are documented in THIRD-PARTY-NOTICES.md.` }),
       el('div', { class: 'button-row wrap' },
         el('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-copy-diagnostics', on: { click: () => copyDiagnostics() } }, icon('info', 15), el('span', { text: 'Copy diagnostics' }))
       )

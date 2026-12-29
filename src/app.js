@@ -1177,7 +1177,7 @@ function buildScanView() {
           el('label', { for: 'confidence-range', text: 'Live confidence threshold' }),
           el('span', { class: 'slider-value-group' },
             dom.confidenceVisible = el('span', { class: 'muted-small', id: 'confidence-visible' }),
-            dom.confidenceValue = el('output', { class: 'slider-value', id: 'confidence-value', for: 'confidence-range', text: '0.45' })
+            dom.confidenceValue = el('output', { class: 'slider-value', id: 'confidence-value', for: 'confidence-range', text: CONFIDENCE_DEFAULT.toFixed(2) })
           )
         ),
         dom.confidenceRange = el('input', { type: 'range', id: 'confidence-range', class: 'range', min: String(CONFIDENCE_MIN), max: String(CONFIDENCE_MAX), step: '0.01', value: String(CONFIDENCE_DEFAULT), 'aria-label': 'Detection confidence threshold', on: { input: (ev) => setThreshold(Number(ev.target.value)) } }),

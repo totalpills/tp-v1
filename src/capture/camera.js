@@ -18,7 +18,7 @@ export function canUseLiveCamera() {
 export async function openLiveCameraModal({
   isBusy, triggerSystemCamera, getPhotoInput, showModal,
   loadPhotoFile, canvasToBlob, addTrayFromPhoto, setBusy, toast, setActiveCameraStop,
-  detector = null, threshold = 0.45
+  detector = null, threshold = 0.50
 }) {
   if (isBusy()) return;
   if (!navigator.mediaDevices?.getUserMedia) {
