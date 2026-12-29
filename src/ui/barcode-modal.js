@@ -14,7 +14,8 @@ export async function openBarcodeScannerModal({
   getCurrentStructured,
   onApplyDrug,
   onLinkBarcode,
-  toast
+  toast,
+  initialCode = ''
 }) {
   let stream = null;
   let videoEl = null;
@@ -239,7 +240,13 @@ export async function openBarcodeScannerModal({
       size: 'sm',
       body,
       actions: [{ label: 'Close', value: null, class: 'btn-secondary' }],
-      onOpen: ({ close }) => { closeModal = close; }
+      onOpen: ({ close }) => {
+        closeModal = close;
+        if (initialCode) {
+          manualInput.value = initialCode;
+          renderMatchResult(initialCode);
+        }
+      }
     });
   } finally {
     modalClosed = true;

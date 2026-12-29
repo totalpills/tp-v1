@@ -67,30 +67,48 @@ export function normalizeNdcCandidates(raw) {
   return [];
 }
 
-/** Parse GS1-128/GTIN-14, EAN-13, UPC-A, NDC, or Canadian DIN barcode strings. */
+/** Parse GS1 DataMatrix / GS1-128 / GTIN-14, EAN-13, UPC-A, NDC, or Canadian DIN barcode strings. */
 export function parseMedicationBarcode(rawCode) {
-  const clean = String(rawCode || '').trim().replace(/\s+/g, '');
+  let clean = String(rawCode || '').trim().replace(/\s+/g, '');
   if (!clean) return { raw: '', format: 'unknown', ndcCandidates: [], productPrefixes: [], din: null };
 
-  const digitsOnly = clean.replace(/\D/g, '');
+  // Strip optional AIM symbology identifier prefixes (e.g. ]d2 DataMatrix, ]C1 GS1-128, ]E0 EAN, ]Q3 QR).
+  clean = clean.replace(/^\](?:d2|C1|E0|Q3)/i, '').replace(/^\x1d+/, '');
+  if (!clean) return { raw: '', format: 'unknown', ndcCandidates: [], productPrefixes: [], din: null };
+
+  const primarySegment = clean.split('\x1d')[0];
+  const digitsOnly = primarySegment.replace(/\D/g, '');
   let format = 'code';
   const ndcCandidates = new Set();
   let din = null;
 
   // Canadian DIN (e.g. DIN 02242900 or bare 8 digits)
-  if (/^DIN[:\s-]?\d{8}$/i.test(clean) || (/^\d{8}$/.test(clean) && !clean.includes('-'))) {
+  if (/^DIN[:\s-]?\d{8}$/i.test(primarySegment) || (/^\d{8}$/.test(primarySegment) && !primarySegment.includes('-'))) {
     din = digitsOnly.slice(-8);
     format = 'din';
   }
 
-  // Direct hyphenated NDC (e.g. 00069-1540-68)
-  if (/^\d{4,5}-\d{3,4}-\d{1,2}$/.test(clean)) {
+  // 2D GS1 DataMatrix / GS1-128 AI (01) GTIN-14 extraction (works even with trailing alphanumeric lot/serial segments).
+  const gs1Match = clean.match(/^(?:\(01\)|01)(\d{14})(?=$|\(|17\d{6}|10|21|\x1d)/);
+  if (gs1Match) {
+    format = 'gs1';
+    const gtin = gs1Match[1];
+    // Standard US pharma GTIN-14: indicator (1 digit) + '03' + 10-digit NDC + check digit.
+    if (gtin.slice(1, 3) === '03') {
+      for (const c of normalizeNdcCandidates(gtin.slice(3, 13))) ndcCandidates.add(c);
+    } else if (gtin.startsWith('000000')) {
+      // Fallback: 8-digit Canadian DIN zero-padded inside GTIN-14
+      const maybeDin = gtin.slice(5, 13);
+      if (/^\d{8}$/.test(maybeDin)) din = maybeDin;
+    }
+  } else if (/^\d{4,5}-\d{3,4}-\d{1,2}$/.test(primarySegment)) {
+    // Direct hyphenated NDC (e.g. 00069-1540-68)
     format = 'ndc';
-    for (const c of normalizeNdcCandidates(clean)) ndcCandidates.add(c);
-  } else if (digitsOnly.length === 11) {
+    for (const c of normalizeNdcCandidates(primarySegment)) ndcCandidates.add(c);
+  } else if (digitsOnly.length === 11 && /^\d+$/.test(primarySegment)) {
     format = 'ndc11';
     ndcCandidates.add(digitsOnly);
-  } else if (digitsOnly.length === 10) {
+  } else if (digitsOnly.length === 10 && /^\d+$/.test(primarySegment)) {
     format = 'ndc10';
     for (const c of normalizeNdcCandidates(digitsOnly)) ndcCandidates.add(c);
   } else if (digitsOnly.length === 12 && digitsOnly.startsWith('3')) {
@@ -101,21 +119,56 @@ export function parseMedicationBarcode(rawCode) {
     // EAN-13 encoding of US pharma UPC-A: '03' + 10-digit NDC + check digit
     format = 'ean_13';
     for (const c of normalizeNdcCandidates(digitsOnly.slice(2, 12))) ndcCandidates.add(c);
-  } else if (digitsOnly.length >= 16 && (clean.startsWith('(01)') || digitsOnly.startsWith('01'))) {
-    // GS1 GTIN-14: (01) + indicator + '003' + 10-digit NDC + check
-    format = 'gs1';
-    const gtin = clean.startsWith('(01)') ? digitsOnly.slice(2, 16) : digitsOnly.slice(2, 16);
-    const idx03 = gtin.indexOf('03');
-    if (gtin.length === 14 && (gtin.startsWith('003') || gtin.startsWith('103') || idx03 === 1)) {
-      for (const c of normalizeNdcCandidates(gtin.slice(3, 13))) ndcCandidates.add(c);
-    } else if (gtin.length === 14 && gtin.slice(1, 3) === '03') {
-      for (const c of normalizeNdcCandidates(gtin.slice(3, 13))) ndcCandidates.add(c);
-    }
   }
 
   const candArr = [...ndcCandidates];
   const productPrefixes = [...new Set(candArr.map((c) => c.slice(0, 9)))];
-  return { raw: clean, format, ndcCandidates: candArr, productPrefixes, din };
+  return { raw: clean.replaceAll('\x1d', ' ').trim(), format, ndcCandidates: candArr, productPrefixes, din };
+}
+
+const WEDGE_CHAR_RE = /^[0-9A-Za-z()\-.\]\x1d]$/;
+const WEDGE_MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock']);
+
+/**
+ * Pure stateful keystroke-burst detector for USB HID keyboard-wedge barcode scanners.
+ * Distinguishes rapid scanner bursts (< maxGapMs per char) from human typing.
+ */
+export function createBarcodeWedgeDetector({ onScan = null, maxGapMs = 90, minLength = 8 } = {}) {
+  let buffer = '';
+  let lastTs = 0;
+
+  const reset = () => {
+    buffer = '';
+    lastTs = 0;
+  };
+
+  const feed = (key, nowMs = Date.now()) => {
+    if (!key || WEDGE_MODIFIERS.has(key)) return false;
+    const t = Number.isFinite(nowMs) ? nowMs : Date.now();
+    if (key === 'Enter' || key === 'Tab') {
+      const code = buffer.trim();
+      const gapOk = lastTs > 0 && (t - lastTs) <= maxGapMs * 2;
+      reset();
+      if (gapOk && code.length >= minLength && (code.match(/\d/g) || []).length >= 6) {
+        onScan?.(code);
+        return true;
+      }
+      return false;
+    }
+    if (typeof key === 'string' && key.length === 1 && WEDGE_CHAR_RE.test(key)) {
+      if (lastTs > 0 && (t - lastTs) > maxGapMs) {
+        buffer = '';
+      }
+      buffer += key;
+      lastTs = t;
+      if (buffer.length > 128) reset();
+      return false;
+    }
+    reset();
+    return false;
+  };
+
+  return { feed, reset };
 }
 
 function formatCatalogMatch(ref, source, matchedCode, matchType) {

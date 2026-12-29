@@ -59,6 +59,38 @@ export function normalizeRoiRect(roi, imageW, imageH) {
   return { x1, y1, x2, y2 };
 }
 
+/** Normalize a pixel ROI rect into resolution-independent [0..1] fractions. */
+export function roiToNormalized(roi, imageW, imageH) {
+  const clean = normalizeRoiRect(roi, imageW, imageH);
+  if (!clean) return null;
+  const maxW = Math.max(1, Number(imageW) || 1);
+  const maxH = Math.max(1, Number(imageH) || 1);
+  return {
+    x1: Number(clamp(clean.x1 / maxW, 0, 1).toFixed(5)),
+    y1: Number(clamp(clean.y1 / maxH, 0, 1).toFixed(5)),
+    x2: Number(clamp(clean.x2 / maxW, 0, 1).toFixed(5)),
+    y2: Number(clamp(clean.y2 / maxH, 0, 1).toFixed(5))
+  };
+}
+
+/** Convert a normalized [0..1] ROI rect back into pixel coordinates for the target image. */
+export function normalizedToRoi(norm, imageW, imageH) {
+  if (!norm || typeof norm !== 'object') return null;
+  const x1 = Number(norm.x1);
+  const y1 = Number(norm.y1);
+  const x2 = Number(norm.x2);
+  const y2 = Number(norm.y2);
+  if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
+  if (x1 < 0 || y1 < 0 || x2 > 1 || y2 > 1) return null;
+  const maxW = Math.max(0, Number(imageW) || 0);
+  const maxH = Math.max(0, Number(imageH) || 0);
+  return normalizeRoiRect(
+    { x1: x1 * maxW, y1: y1 * maxH, x2: x2 * maxW, y2: y2 * maxH },
+    maxW,
+    maxH
+  );
+}
+
 export function isInsideRoi(d, roi) {
   if (!roi) return true;
   const [cx, cy] = detectionCenter(d);

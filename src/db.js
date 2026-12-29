@@ -582,6 +582,11 @@ export async function getPreferences() {
     overlayStyle: 'boxes',
     markerPalette: 'default',
     markerSize: 'md',
+    preferredCameraId: '',
+    cameraRotation: 0,
+    cameraMirror: false,
+    stickyRoi: false,
+    savedRoiNorm: null,
     ...(prefs && typeof prefs === 'object' ? prefs : {})
   };
 }

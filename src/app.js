@@ -12,6 +12,7 @@ import {
   visibleDetections, serializeRawDetections, deserializeRawDetections,
   fromSpecDetections, removeDetection, moveDetection, addManualDetection, hitTest,
   computeOutliers, cropRectWithPadding, normalizeRoiRect,
+  roiToNormalized, normalizedToRoi,
   toggleHalfDetection, summarizeTabletCounts, formatTabletNumber,
   listUncertainDetections, confirmUncertainDetection, computeTargetDelta
 } from './vision/detections.js';
@@ -55,6 +56,7 @@ import { buildStatsView as renderStatsView } from './views/stats.js';
 import { buildSettingsView as renderSettingsView, renderModelPanelBody as createModelPanelBody, renderOfflinePanelBody as createOfflinePanelBody, renderStoragePanelBody as createStoragePanelBody, exportBackupJson as runExportBackupJson, openManageCustomDrugsModal as runManageCustomDrugsModal } from './views/settings.js';
 import { buildDrugAutofillCatalog } from './utils/drug-catalog.js';
 import { createDrugLabelField } from './ui/drug-input.js';
+import { createBarcodeWedgeDetector, matchBarcodeOffline } from './vision/barcode.js';
 
 const state = createAppState(db.emptyStats);
 const dom = createDomRefs();
@@ -502,7 +504,7 @@ function renderScanView() {
 }
 
 function clearScanDomRefs() {
-  for (const key of ['viewerWrap', 'viewerCard', 'awaitingCard', 'purgedCard', 'editorBanners', 'emptyBanners', 'trayStrip', 'countValue', 'countLabel', 'batchLine', 'statusLine', 'identifyPanel', 'saveBtn', 'saveTitle', 'saveSub', 'newPhotoBtn', 'newUploadBtn', 'addTrayBtn', 'discardBtn', 'discardLabel', 'labelInput', 'notesInput', 'verifierInitialsInput', 'doubleCountCheck', 'secondVerifierInput', 'overlayToggle', 'numbersToggle', 'markerStyleToggle', 'opacityRange', 'confidenceRange', 'opacityValue', 'confidenceValue', 'confidenceVisible', 'photoInput', 'cameraPhotoInput', 'trayPhotoInput', 'lastSavedBanner', 'editorRoot', 'displayPanel']) {
+  for (const key of ['viewerWrap', 'viewerCard', 'awaitingCard', 'purgedCard', 'editorBanners', 'emptyBanners', 'trayStrip', 'countValue', 'countLabel', 'batchLine', 'statusLine', 'identifyPanel', 'saveBtn', 'saveTitle', 'saveSub', 'newPhotoBtn', 'newUploadBtn', 'addTrayBtn', 'discardBtn', 'discardLabel', 'labelInput', 'labelField', 'notesInput', 'verifierInitialsInput', 'doubleCountCheck', 'secondVerifierInput', 'lockRoiBtn', 'clearRoiBtn', 'roiActions', 'roiHint', 'overlayToggle', 'numbersToggle', 'markerStyleToggle', 'opacityRange', 'confidenceRange', 'opacityValue', 'confidenceValue', 'confidenceVisible', 'photoInput', 'cameraPhotoInput', 'trayPhotoInput', 'lastSavedBanner', 'editorRoot', 'displayPanel']) {
     dom[key] = null;
   }
 }
@@ -1068,10 +1070,17 @@ function buildScanView() {
     ),
     dom.roiActions = el('div', { class: 'roi-actions', id: 'roi-actions', hidden: true },
       dom.roiHint = el('span', { class: 'roi-hint', text: 'Drag on the photo to set a counting zone.' }),
-      dom.clearRoiBtn = el('button', {
-        type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-clear-roi', text: 'Clear zone', hidden: true,
-        on: { click: () => clearActiveRoi() }
-      })
+      el('div', { class: 'roi-action-btns' },
+        dom.lockRoiBtn = el('button', {
+          type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-lock-roi',
+          'aria-pressed': 'false', text: 'Lock zone', hidden: true,
+          on: { click: () => toggleLockRoi() }
+        }),
+        dom.clearRoiBtn = el('button', {
+          type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-clear-roi', text: 'Clear zone', hidden: true,
+          on: { click: () => clearActiveRoi() }
+        })
+      )
     ),
     viewerTrayRow
   );
@@ -1227,6 +1236,7 @@ function buildScanView() {
     onManageCustom: () => openManageCustomDrugs(),
     onScanBarcode: ({ getStructured, applyMatch }) => openBarcodeScanner({ getStructured, applyMatch })
   });
+  dom.labelField = labelField;
   dom.labelInput = labelField.nameInput;
 
   const details = el('details', { class: 'panel details-panel', id: 'scan-details' },
@@ -1496,12 +1506,21 @@ function updateEditorChrome() {
 
   if (dom.roiActions) {
     const hasRoi = Boolean(active && active.roi);
+    const isLocked = Boolean(state.prefs?.stickyRoi);
     const showRoiBar = Boolean(active && !e.awaitingTray && (e.mode === 'roi' || hasRoi));
     dom.roiActions.hidden = !showRoiBar;
     if (dom.roiHint) {
       dom.roiHint.textContent = e.mode === 'roi'
         ? 'Drag on the photo to set the counting zone.'
-        : (active?.excludedByRoiCount > 0 ? `Zone active · ${active.excludedByRoiCount} pill${active.excludedByRoiCount === 1 ? '' : 's'} excluded` : 'Counting zone active');
+        : (active?.excludedByRoiCount > 0
+            ? `${isLocked ? 'Zone locked' : 'Zone active'} · ${active.excludedByRoiCount} pill${active.excludedByRoiCount === 1 ? '' : 's'} excluded`
+            : (isLocked ? 'Counting zone locked for next trays' : 'Counting zone active'));
+    }
+    if (dom.lockRoiBtn) {
+      dom.lockRoiBtn.hidden = !hasRoi;
+      dom.lockRoiBtn.classList.toggle('active', isLocked);
+      dom.lockRoiBtn.setAttribute('aria-pressed', String(isLocked));
+      dom.lockRoiBtn.textContent = isLocked ? 'Zone locked' : 'Lock zone';
     }
     if (dom.clearRoiBtn) dom.clearRoiBtn.hidden = !hasRoi;
   }
@@ -1656,6 +1675,11 @@ function applyActiveRoi(rect) {
   if (!active || !rect) return;
   active.roi = normalizeRoiRect(rect, active.width, active.height);
   state.editor.mode = 'adjust';
+  if (state.prefs?.stickyRoi && active.roi) {
+    const norm = roiToNormalized(active.roi, active.width, active.height);
+    state.prefs = { ...(state.prefs || {}), savedRoiNorm: norm };
+    db.savePreferences({ savedRoiNorm: norm }).catch(() => {});
+  }
   haptic(15);
   afterDetectionsChanged(active);
   toast(active.excludedByRoiCount > 0
@@ -1664,10 +1688,27 @@ function applyActiveRoi(rect) {
   persistDebounced();
 }
 
+async function toggleLockRoi() {
+  const active = activeTray();
+  if (!active || !active.roi) return;
+  const nextSticky = !state.prefs?.stickyRoi;
+  const norm = nextSticky ? roiToNormalized(active.roi, active.width, active.height) : null;
+  state.prefs = await db.savePreferences({ stickyRoi: nextSticky, savedRoiNorm: norm });
+  haptic(12);
+  updateEditorChrome();
+  toast(nextSticky
+    ? 'Zone locked – automatically reused on the next tray photo.'
+    : 'Zone unlocked for future trays.', 'info', 2600);
+}
+
 function clearActiveRoi() {
   const active = activeTray();
   if (!active) return;
   active.roi = null;
+  if (state.prefs?.stickyRoi) {
+    state.prefs = { ...(state.prefs || {}), stickyRoi: false, savedRoiNorm: null };
+    db.savePreferences({ stickyRoi: false, savedRoiNorm: null }).catch(() => {});
+  }
   haptic(10);
   afterDetectionsChanged(active);
   toast('Counting zone cleared.', 'info', 2000);
@@ -2707,8 +2748,11 @@ async function processSelectedFile(file) {
   }
 }
 
-function addTrayFromPhoto(photo) {
+function addTrayFromPhoto(photo, { autoDetect = true } = {}) {
   const e = state.editor;
+  const stickyRoi = (state.prefs?.stickyRoi && state.prefs?.savedRoiNorm)
+    ? normalizedToRoi(state.prefs.savedRoiNorm, photo.width, photo.height)
+    : null;
   const tray = {
     id: uid('tray'),
     width: photo.width,
@@ -2716,6 +2760,7 @@ function addTrayFromPhoto(photo) {
     sourceCanvas: photo.canvas,
     originalPhoto: photo.originalPhoto,
     thumbnail: photo.thumbnail,
+    roi: stickyRoi || null,
     rawDetections: [],
     detections: [],
     count: 0,
@@ -2736,7 +2781,8 @@ function addTrayFromPhoto(photo) {
   state.lastSaved = null;
   state.identifyRequestSeq += 1;
   renderScanView();
-  detectForTray(tray);
+  if (autoDetect) detectForTray(tray);
+  return tray;
 }
 
 async function detectForTray(tray, { replace = false } = {}) {
@@ -2863,7 +2909,20 @@ function openLiveCamera() {
     setBusy, toast,
     setActiveCameraStop: (fn) => { activeCameraStop = fn; },
     detector: state.detector,
-    threshold: state.editor.threshold
+    threshold: state.editor.threshold,
+    cameraPrefs: state.prefs || {},
+    onSaveCameraPrefs: async (patch) => {
+      try {
+        state.prefs = await db.savePreferences(patch);
+      } catch (_) { /* ignore */ }
+    },
+    onBenchtopCapture: async (canvas) => {
+      const blob = await canvasToBlob(canvas, 'image/jpeg', 0.94);
+      const photo = await loadPhotoFile(blob);
+      const tray = addTrayFromPhoto(photo, { autoDetect: false });
+      await detectForTray(tray);
+      return { trayCount: state.editor.trays.length, totalCount: editorTotalCount() };
+    }
   });
 }
 
@@ -3387,7 +3446,7 @@ function exportHistoryPdf() {
   toast('History audit PDF exported.', 'success');
 }
 
-function openBarcodeScanner({ getStructured, applyMatch }) {
+function openBarcodeScanner({ getStructured, applyMatch, initialCode = '' }) {
   return openBarcodeScannerModal({
     showModal,
     canUseLiveCamera,
@@ -3395,6 +3454,7 @@ function openBarcodeScanner({ getStructured, applyMatch }) {
     getReferences: () => state.references || [],
     getCustomDrugs: () => state.customDrugs || [],
     getCurrentStructured: getStructured,
+    initialCode,
     onApplyDrug: (match) => {
       applyMatch?.(match);
       toast(`Applied ${match.label || match.name}.`, 'success', 2200);
@@ -3443,10 +3503,42 @@ function openCycleCount() {
   });
 }
 
+function handleUsbBarcodeScan(code) {
+  const match = matchBarcodeOffline(code, {
+    references: [...(state.references || []), ...(state.imprintEntries || [])],
+    customDrugs: state.customDrugs || []
+  });
+  if (match) {
+    const label = match.label || match.name || '';
+    state.editor.label = label;
+    if (dom.labelField?.setValue) dom.labelField.setValue(label);
+    const preview = document.getElementById('details-preview');
+    if (preview) preview.textContent = label ? truncate(label, 28) : 'Optional';
+    persistDebounced();
+    haptic(15);
+    toast(`Barcode matched: ${label}`, 'success', 3000);
+    return;
+  }
+  openBarcodeScanner({
+    initialCode: code,
+    getStructured: () => dom.labelField?.getStructured?.() || { name: state.editor.label || '', doseValue: '', doseUnit: 'mg' },
+    applyMatch: (m) => {
+      const label = m.label || m.name || '';
+      state.editor.label = label;
+      if (dom.labelField?.setValue) dom.labelField.setValue(label);
+      const preview = document.getElementById('details-preview');
+      if (preview) preview.textContent = label ? truncate(label, 28) : 'Optional';
+      persistDebounced();
+    }
+  });
+}
+
 let shortcutsBound = false;
+let barcodeWedge = null;
 function initKeyboardShortcuts() {
   if (shortcutsBound || typeof window === 'undefined') return;
   shortcutsBound = true;
+  barcodeWedge = createBarcodeWedgeDetector({ onScan: (code) => handleUsbBarcodeScan(code) });
   window.addEventListener('keydown', (e) => {
     if (!state.entered || state.locked || state.busy) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -3454,6 +3546,11 @@ function initKeyboardShortcuts() {
     const tag = String(e.target?.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
     if (state.tab !== 'scan') return;
+
+    if (barcodeWedge?.feed(e.key, e.timeStamp || Date.now())) {
+      e.preventDefault();
+      return;
+    }
 
     const hasTrays = state.editor.trays.length > 0;
     const key = e.key.toLowerCase();

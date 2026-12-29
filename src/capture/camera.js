@@ -15,10 +15,61 @@ export function canUseLiveCamera() {
   }
 }
 
+export function buildCameraConstraints({ preferredDeviceId = '', highRes = true } = {}) {
+  const widthIdeal = highRes ? 2560 : 1920;
+  const heightIdeal = highRes ? 1440 : 1080;
+  const video = {
+    width: { ideal: widthIdeal },
+    height: { ideal: heightIdeal },
+    frameRate: { ideal: 30, max: 30 }
+  };
+  if (preferredDeviceId) {
+    video.deviceId = { exact: String(preferredDeviceId) };
+  } else {
+    video.facingMode = { ideal: 'environment' };
+  }
+  return { audio: false, video };
+}
+
+/**
+ * Draw a live `<video>` frame into a new `<canvas>` with optional mount
+ * rotation (`0 | 90 | 180 | 270`) and horizontal mirroring.
+ */
+export function drawTransformedVideoFrame(video, rotation = 0, mirror = false, maxSide = 0, targetCanvas = null) {
+  const vw = Math.max(1, video?.videoWidth || 1);
+  const vh = Math.max(1, video?.videoHeight || 1);
+  const rot = [0, 90, 180, 270].includes(rotation) ? rotation : 0;
+  const swapped = rot === 90 || rot === 270;
+  const rawW = swapped ? vh : vw;
+  const rawH = swapped ? vw : vh;
+  const scale = maxSide > 0 ? Math.min(1, maxSide / Math.max(rawW, rawH)) : 1;
+  const outW = Math.max(1, Math.round(rawW * scale));
+  const outH = Math.max(1, Math.round(rawH * scale));
+  const c = targetCanvas || document.createElement('canvas');
+  if (c.width !== outW || c.height !== outH) {
+    c.width = outW;
+    c.height = outH;
+  }
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, outW, outH);
+  ctx.translate(outW / 2, outH / 2);
+  if (rot) ctx.rotate((rot * Math.PI) / 180);
+  if (mirror) ctx.scale(-1, 1);
+  const drawW = swapped ? outH : outW;
+  const drawH = swapped ? outW : outH;
+  ctx.drawImage(video, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+  return c;
+}
+
 export async function openLiveCameraModal({
   isBusy, triggerSystemCamera, getPhotoInput, showModal,
   loadPhotoFile, canvasToBlob, addTrayFromPhoto, setBusy, toast, setActiveCameraStop,
-  detector = null, threshold = 0.50
+  detector = null, threshold = 0.50,
+  cameraPrefs = {}, onSaveCameraPrefs = null, onBenchtopCapture = null
 }) {
   if (isBusy()) return;
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -33,10 +84,16 @@ export async function openLiveCameraModal({
   let videoEl = null;
   let liveOverlayCanvas = null;
   let liveCountPill = null;
+  let benchtopStatusPill = null;
+  let deviceRowEl = null;
+  let deviceSelectEl = null;
   let qualityPill = null;
   let stillnessFill = null;
   let autoShutterBtn = null;
   let liveOutlinesBtn = null;
+  let rotateBtn = null;
+  let mirrorBtn = null;
+  let stayOpenBtn = null;
   let reticleEl = null;
   let errorText = null;
   let closeModal = null;
@@ -49,23 +106,43 @@ export async function openLiveCameraModal({
   let lastMetrics = null;
   let autoShutter = false;
   let liveOutlines = false;
+  let stayOpen = false;
+  let benchtopBusy = false;
+  let benchtopCount = 0;
   let outlineLoopToken = 0;
   let outlineBusy = false;
   let activeVideoTrack = null;
   let onTrackEnded = null;
+  let preferredDeviceId = String(cameraPrefs?.preferredCameraId || '');
+  let rotation = [0, 90, 180, 270].includes(Number(cameraPrefs?.cameraRotation)) ? Number(cameraPrefs.cameraRotation) : 0;
+  let mirror = Boolean(cameraPrefs?.cameraMirror);
   const stillnessTracker = createStillnessTracker({ requiredMs: 520, maxMotion: 3.8, minSharpness: 38 });
+
+  const orientedDims = () => {
+    const vw = Math.max(1, videoEl?.videoWidth || 1);
+    const vh = Math.max(1, videoEl?.videoHeight || 1);
+    return (rotation === 90 || rotation === 270) ? { w: vh, h: vw, vw, vh } : { w: vw, h: vh, vw, vh };
+  };
 
   const syncPreviewAspect = () => {
     if (!previewWrapEl || !videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
-    previewWrapEl.style.aspectRatio = `${videoEl.videoWidth} / ${videoEl.videoHeight}`;
+    const { w, h, vw, vh } = orientedDims();
+    previewWrapEl.style.aspectRatio = `${w} / ${h}`;
+    const rotScale = (rotation === 90 || rotation === 270)
+      ? Math.max(vw, vh) / Math.min(vw, vh)
+      : 1;
+    const parts = [];
+    if (rotation) parts.push(`rotate(${rotation}deg)`);
+    if (rotScale !== 1) parts.push(`scale(${rotScale.toFixed(4)})`);
+    if (mirror) parts.push('scaleX(-1)');
+    videoEl.style.transform = parts.length ? parts.join(' ') : '';
   };
 
   const getRenderedVideoRect = () => {
     const dispW = Math.max(1, videoEl?.clientWidth || 1);
     const dispH = Math.max(1, videoEl?.clientHeight || 1);
-    const vidW = Math.max(1, videoEl?.videoWidth || dispW);
-    const vidH = Math.max(1, videoEl?.videoHeight || dispH);
-    // Matches `.camera-video { object-fit: contain }` so 100% of the camera frame is visible.
+    const { w: vidW, h: vidH } = orientedDims();
+    // Matches oriented preview framing so 100% of the camera frame is visible.
     const scale = Math.min(dispW / vidW, dispH / vidH);
     const drawW = vidW * scale;
     const drawH = vidH * scale;
@@ -84,14 +161,89 @@ export async function openLiveCameraModal({
 
   const captureFullFrame = () => {
     if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return false;
-    const c = document.createElement('canvas');
-    c.width = videoEl.videoWidth;
-    c.height = videoEl.videoHeight;
-    const ctx = c.getContext('2d');
-    if (!ctx) return false;
-    ctx.drawImage(videoEl, 0, 0, c.width, c.height);
+    const c = drawTransformedVideoFrame(videoEl, rotation, mirror, 0);
+    if (!c) return false;
     capturedCanvas = c;
     return true;
+  };
+
+  const emitCaptureNotice = () => {
+    if (lastMetrics?.glare) {
+      toast?.('Captured with glare – verify highlighted markers carefully.', 'warning', 4500);
+    } else if (lastMetrics?.blurry) {
+      toast?.('Captured while slightly blurry – double-check close or touching pills.', 'warning', 4500);
+    } else if (lastMetrics?.dark) {
+      toast?.('Captured in low light – double-check dark edges and shadows.', 'warning', 4500);
+    }
+  };
+
+  const handleBenchtopCapture = async () => {
+    if (benchtopBusy || modalClosed) return false;
+    if (!captureFullFrame() || !capturedCanvas) return false;
+    const frame = capturedCanvas;
+    capturedCanvas = null;
+    benchtopBusy = true;
+    emitCaptureNotice();
+    if (benchtopStatusPill) {
+      benchtopStatusPill.hidden = false;
+      benchtopStatusPill.textContent = 'Counting tray on device…';
+    }
+    try {
+      const info = await onBenchtopCapture?.(frame);
+      benchtopCount = Number(info?.trayCount) || (benchtopCount + 1);
+      const total = info?.totalCount;
+      if (benchtopStatusPill) {
+        benchtopStatusPill.hidden = false;
+        benchtopStatusPill.textContent = Number.isFinite(total)
+          ? `Tray ${benchtopCount} captured · ${total} pills total`
+          : `Tray ${benchtopCount} captured`;
+      }
+      const cancelBtn = activeModalEl?.querySelector('.modal-footer .btn-secondary');
+      if (cancelBtn) cancelBtn.textContent = `Done (${benchtopCount})`;
+      stillnessTracker.reset();
+      return true;
+    } catch (err) {
+      toast?.(err?.message || 'Could not process benchtop capture.', 'error');
+      return false;
+    } finally {
+      releaseCanvas(frame);
+      benchtopBusy = false;
+    }
+  };
+
+  const triggerCaptureAction = () => {
+    if (stayOpen && typeof onBenchtopCapture === 'function') {
+      handleBenchtopCapture();
+      return;
+    }
+    if (captureFullFrame()) {
+      stopSampler();
+      closeModal?.('capture');
+    }
+  };
+
+  const refreshDeviceList = async () => {
+    if (!deviceRowEl || !deviceSelectEl || typeof navigator.mediaDevices?.enumerateDevices !== 'function') return;
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const videos = all.filter((d) => d.kind === 'videoinput');
+      if (videos.length <= 1) {
+        deviceRowEl.hidden = true;
+        return;
+      }
+      const currentTrackId = activeVideoTrack?.getSettings?.()?.deviceId || preferredDeviceId;
+      while (deviceSelectEl.firstChild) deviceSelectEl.removeChild(deviceSelectEl.firstChild);
+      videos.forEach((d, idx) => {
+        const opt = document.createElement('option');
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Camera ${idx + 1}`;
+        if (d.deviceId === currentTrackId) opt.selected = true;
+        deviceSelectEl.appendChild(opt);
+      });
+      deviceRowEl.hidden = false;
+    } catch (_) {
+      deviceRowEl.hidden = true;
+    }
   };
 
   const clearLiveOverlay = () => {
@@ -181,17 +333,11 @@ export async function openLiveCameraModal({
         let inferMs = 0;
         if (videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0 && videoEl.readyState >= 2) {
           const maxSide = 480;
-          const sc = Math.min(1, maxSide / Math.max(videoEl.videoWidth, videoEl.videoHeight));
-          const pw = Math.max(32, Math.round(videoEl.videoWidth * sc));
-          const ph = Math.max(32, Math.round(videoEl.videoHeight * sc));
           if (!previewCanvas) previewCanvas = document.createElement('canvas');
-          if (previewCanvas.width !== pw || previewCanvas.height !== ph) {
-            previewCanvas.width = pw;
-            previewCanvas.height = ph;
-          }
-          const pctx = previewCanvas.getContext('2d');
-          if (pctx) {
-            pctx.drawImage(videoEl, 0, 0, pw, ph);
+          const drawn = drawTransformedVideoFrame(videoEl, rotation, mirror, maxSide, previewCanvas);
+          if (drawn) {
+            const pw = previewCanvas.width;
+            const ph = previewCanvas.height;
             outlineBusy = true;
             const t0 = performance.now();
             try {
@@ -272,10 +418,14 @@ export async function openLiveCameraModal({
               if (stillnessFill) {
                 stillnessFill.style.transform = `scaleX(${state.progress.toFixed(3)})`;
               }
-              if (state.triggered && captureFullFrame()) {
-                stopSampler();
-                closeModal?.('capture');
-                return;
+              if (state.triggered) {
+                if (stayOpen && typeof onBenchtopCapture === 'function') {
+                  handleBenchtopCapture();
+                } else if (captureFullFrame()) {
+                  stopSampler();
+                  closeModal?.('capture');
+                  return;
+                }
               }
             } else if (stillnessFill) {
               stillnessFill.style.transform = 'scaleX(0)';
@@ -296,14 +446,48 @@ export async function openLiveCameraModal({
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') closeModal?.(null);
   };
+  const onDeviceChange = () => {
+    if (!modalClosed) refreshDeviceList();
+  };
+  const onModalKeyDown = (e) => {
+    if (modalClosed) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = String(e.target?.tagName || '').toUpperCase();
+    if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === ' ' || e.key === 'Enter') {
+      if (tag === 'BUTTON' && e.key === 'Enter') return;
+      e.preventDefault();
+      triggerCaptureAction();
+    }
+  };
   setActiveCameraStop?.(() => {
     modalClosed = true;
     closeModal?.(null);
     stopStream();
   });
   document.addEventListener('visibilitychange', onVisibilityChange);
+  document.addEventListener('keydown', onModalKeyDown);
+  try { navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange); } catch (_) { /* ignore */ }
 
   const canPreviewOutlines = Boolean(detector && typeof detector.detectPreview === 'function');
+
+  const acquireWithFallback = async () => {
+    try {
+      return await navigator.mediaDevices.getUserMedia(
+        buildCameraConstraints({ preferredDeviceId, highRes: true })
+      );
+    } catch (err) {
+      if (preferredDeviceId && (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError')) {
+        preferredDeviceId = '';
+        onSaveCameraPrefs?.({ preferredCameraId: '' });
+        toast?.('Saved USB camera not found – using default camera.', 'warning', 4000);
+        return await navigator.mediaDevices.getUserMedia(
+          buildCameraConstraints({ preferredDeviceId: '', highRes: true })
+        );
+      }
+      throw err;
+    }
+  };
 
   const startCameraStream = async (modal) => {
     if (!modal || modalClosed) return;
@@ -315,15 +499,7 @@ export async function openLiveCameraModal({
     if (spin) spin.hidden = false;
     stopStream();
     try {
-      const acquired = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-          frameRate: { ideal: 30, max: 30 }
-        }
-      });
+      const acquired = await acquireWithFallback();
       if (modalClosed) {
         try { acquired.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
         return;
@@ -340,6 +516,7 @@ export async function openLiveCameraModal({
           if (eNode) { eNode.textContent = errorText; eNode.hidden = false; }
           if (retryBtn) retryBtn.hidden = false;
           if (fallback) fallback.hidden = false;
+          refreshDeviceList();
         };
         track.addEventListener('ended', onTrackEnded);
       }
@@ -347,6 +524,7 @@ export async function openLiveCameraModal({
       await videoEl.play().catch(() => {});
       syncPreviewAspect();
       if (spin) spin.hidden = true;
+      await refreshDeviceList();
       startSampler();
     } catch (err) {
       if (modalClosed) return;
@@ -360,7 +538,27 @@ export async function openLiveCameraModal({
     }
   };
 
+  deviceSelectEl = el('select', {
+    id: 'camera-device-select',
+    class: 'input select-input camera-device-select',
+    'aria-label': 'Select camera',
+    on: {
+      change: (ev) => {
+        const nextId = String(ev.target.value || '');
+        if (!nextId || nextId === preferredDeviceId) return;
+        preferredDeviceId = nextId;
+        onSaveCameraPrefs?.({ preferredCameraId: nextId });
+        startCameraStream(activeModalEl);
+      }
+    }
+  });
+  deviceRowEl = el('div', { class: 'camera-device-row', id: 'camera-device-row', hidden: true },
+    el('label', { class: 'muted-small', for: 'camera-device-select', text: 'Camera:' }),
+    deviceSelectEl
+  );
+
   const body = el('div', { class: 'camera-modal-body' },
+    deviceRowEl,
     previewWrapEl = el('div', { class: 'camera-preview-wrap' },
       videoEl = el('video', {
         class: 'camera-video', autoplay: true, playsinline: true, muted: true,
@@ -369,10 +567,7 @@ export async function openLiveCameraModal({
           loadedmetadata: () => syncPreviewAspect(),
           resize: () => syncPreviewAspect(),
           click: () => {
-            if (liveOutlines && captureFullFrame()) {
-              stopSampler();
-              closeModal?.('capture');
-            }
+            if (liveOutlines) triggerCaptureAction();
           }
         }
       }),
@@ -386,6 +581,7 @@ export async function openLiveCameraModal({
       ),
       qualityPill = el('div', { class: 'camera-quality-pill', id: 'camera-quality-pill', role: 'status', 'aria-live': 'polite', hidden: true, text: 'Checking view…' }),
       liveCountPill = el('div', { class: 'camera-live-count-pill', id: 'camera-live-count-pill', hidden: true }),
+      benchtopStatusPill = el('div', { class: 'camera-benchtop-status', id: 'camera-benchtop-status', role: 'status', 'aria-live': 'polite', hidden: true }),
       el('div', { class: 'camera-stillness-track', 'aria-hidden': 'true' },
         stillnessFill = el('div', { class: 'camera-stillness-fill' })
       ),
@@ -423,9 +619,54 @@ export async function openLiveCameraModal({
             else stopOutlineLoop();
           }
         }
-      }, icon('sparkles', 16), el('span', { text: 'Live outlines: Off' }))) : null
+      }, icon('sparkles', 16), el('span', { text: 'Live outlines: Off' }))) : null,
+      rotateBtn = el('button', {
+        type: 'button',
+        class: 'btn btn-secondary btn-sm camera-auto-btn',
+        id: 'camera-rotate-btn',
+        title: 'Rotate overhead camera view',
+        on: {
+          click: () => {
+            rotation = (rotation + 90) % 360;
+            rotateBtn.lastElementChild.textContent = `Rotate ${rotation}°`;
+            onSaveCameraPrefs?.({ cameraRotation: rotation });
+            syncPreviewAspect();
+          }
+        }
+      }, icon('refresh', 15), el('span', { text: `Rotate ${rotation}°` })),
+      mirrorBtn = el('button', {
+        type: 'button',
+        class: `btn btn-secondary btn-sm camera-auto-btn ${mirror ? 'active' : ''}`.trim(),
+        id: 'camera-mirror-btn',
+        'aria-pressed': String(mirror),
+        title: 'Mirror camera horizontally',
+        on: {
+          click: () => {
+            mirror = !mirror;
+            mirrorBtn.classList.toggle('active', mirror);
+            mirrorBtn.setAttribute('aria-pressed', String(mirror));
+            onSaveCameraPrefs?.({ cameraMirror: mirror });
+            syncPreviewAspect();
+          }
+        }
+      }, el('span', { text: 'Mirror' })),
+      typeof onBenchtopCapture === 'function' ? (stayOpenBtn = el('button', {
+        type: 'button',
+        class: 'btn btn-secondary btn-sm camera-auto-btn',
+        id: 'camera-stay-open-btn',
+        'aria-pressed': 'false',
+        title: 'Keep camera open between consecutive tray pours',
+        on: {
+          click: () => {
+            stayOpen = !stayOpen;
+            stayOpenBtn.classList.toggle('active', stayOpen);
+            stayOpenBtn.setAttribute('aria-pressed', String(stayOpen));
+            stayOpenBtn.lastElementChild.textContent = stayOpen ? 'Stay open: On' : 'Stay open: Off';
+          }
+        }
+      }, icon('batch', 15), el('span', { text: 'Stay open: Off' }))) : null
     ),
-    el('p', { class: 'field-help', text: 'Camera preview and optional live outlines stay on this device. Capture creates one high-resolution still – no video is uploaded or stored.' }),
+    el('p', { class: 'field-help', text: 'Preview and outlines stay on this device. Press Space or a USB foot pedal to capture.' }),
     el('p', { class: 'form-error', id: 'camera-error', role: 'alert', hidden: true }),
     retryBtn = el('button', {
       type: 'button', class: 'btn btn-secondary btn-block', id: 'camera-retry-btn', hidden: true,
@@ -452,6 +693,10 @@ export async function openLiveCameraModal({
         {
           label: 'Capture', value: 'capture', class: 'btn-primary', submit: true,
           onClick: ({ modal }) => {
+            if (stayOpen && typeof onBenchtopCapture === 'function') {
+              handleBenchtopCapture();
+              return false;
+            }
             if (!captureFullFrame()) {
               const errEl = modal.querySelector('#camera-error');
               if (errEl) { errEl.textContent = errorText || 'The camera is still starting – try again.'; errEl.hidden = false; }
@@ -471,16 +716,12 @@ export async function openLiveCameraModal({
     modalClosed = true;
     setActiveCameraStop?.(null);
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    document.removeEventListener('keydown', onModalKeyDown);
+    try { navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange); } catch (_) { /* ignore */ }
     stopStream();
   }
   if (result === 'capture' && capturedCanvas) {
-    if (lastMetrics?.glare) {
-      toast?.('Captured with glare – verify highlighted markers carefully.', 'warning', 4500);
-    } else if (lastMetrics?.blurry) {
-      toast?.('Captured while slightly blurry – double-check close or touching pills.', 'warning', 4500);
-    } else if (lastMetrics?.dark) {
-      toast?.('Captured in low light – double-check dark edges and shadows.', 'warning', 4500);
-    }
+    emitCaptureNotice();
     setBusy('Preparing photo on device…');
     try {
       const blob = await canvasToBlob(capturedCanvas, 'image/jpeg', 0.94);
