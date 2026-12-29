@@ -17,6 +17,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:all": "playwright test --project=chromium --project=webkit --project=firefox",
+    "test:accuracy": "python scripts/eval_accuracy.py --model public/models/pill_yolo_nms.onnx --angles --gate --require-perfect",
     "verify": "npm run lint && npm run verify:manifests && npm run build && npm run test && npm run test:e2e",
     "version:patch": "npm version patch --no-git-tag-version",
     "version:minor": "npm version minor --no-git-tag-version"

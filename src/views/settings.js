@@ -523,11 +523,52 @@ export function buildSettingsView(ctx) {
     )
   ));
 
+  const curPalette = state.prefs?.markerPalette || 'default';
+  const curSize = state.prefs?.markerSize || 'md';
   section.appendChild(panel('Appearance', 'Dark default · light option',
     settingRow('Theme', el('div', { class: 'segmented-control small', role: 'group', 'aria-label': 'Theme' },
       el('button', { type: 'button', class: `seg-btn ${state.theme === 'dark' ? 'active' : ''}`.trim(), 'aria-pressed': String(state.theme === 'dark'), on: { click: () => applyTheme('dark') } }, icon('moon', 15), el('span', { text: 'Dark' })),
       el('button', { type: 'button', class: `seg-btn ${state.theme === 'light' ? 'active' : ''}`.trim(), 'aria-pressed': String(state.theme === 'light'), on: { click: () => applyTheme('light') } }, icon('sun', 15), el('span', { text: 'Light' }))
-    ), 'Dark matte surfaces from bb-v2 / Cross-Canvas; light palette from TagVouch.')
+    ), 'Dark matte surfaces from bb-v2 / Cross-Canvas; light palette from TagVouch.'),
+    settingRow('Overlay palette', el('div', { class: 'segmented-control small', id: 'pref-marker-palette', role: 'group', 'aria-label': 'Overlay palette' },
+      ...[
+        { id: 'default', label: 'Default' },
+        { id: 'colorblind', label: 'Colorblind' },
+        { id: 'high-contrast', label: 'High contrast' }
+      ].map((opt) => el('button', {
+        type: 'button',
+        class: `seg-btn ${curPalette === opt.id ? 'active' : ''}`.trim(),
+        'aria-pressed': String(curPalette === opt.id),
+        text: opt.label,
+        on: {
+          click: async () => {
+            state.prefs = await db.savePreferences({ markerPalette: opt.id });
+            ctx.applyMarkerPalette?.(opt.id);
+            ctx.syncViewerOptions?.();
+            ctx.renderCurrentTab?.();
+          }
+        }
+      }))
+    ), 'Colorblind uses the Okabe-Ito palette for clear contrast across boxes and center dots.'),
+    settingRow('Marker size', el('div', { class: 'segmented-control small', id: 'pref-marker-size', role: 'group', 'aria-label': 'Marker size' },
+      ...[
+        { id: 'sm', label: 'Small' },
+        { id: 'md', label: 'Medium' },
+        { id: 'lg', label: 'Large' }
+      ].map((opt) => el('button', {
+        type: 'button',
+        class: `seg-btn ${curSize === opt.id ? 'active' : ''}`.trim(),
+        'aria-pressed': String(curSize === opt.id),
+        text: opt.label,
+        on: {
+          click: async () => {
+            state.prefs = await db.savePreferences({ markerSize: opt.id });
+            ctx.syncViewerOptions?.();
+            ctx.renderCurrentTab?.();
+          }
+        }
+      }))
+    ), 'Scales dot radius, line width, and number badges on both screen and exported PNG/PDF sheets.')
   ));
 
   const modelBody = el('div', { id: 'model-panel-body' });

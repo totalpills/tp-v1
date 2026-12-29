@@ -26,7 +26,7 @@ export function buildScansCsv(scans = []) {
   const headers = [
     'Scan ID', 'Timestamp', 'Medication', 'Piece Count', 'Whole Count',
     'Half Count', 'Tablet Total', 'Target Count', 'Variance', 'Trays',
-    'Confidence Threshold', 'Notes'
+    'Confidence Threshold', 'Notes', 'Verifier', 'Double-Count', '2nd Verifier', 'Outliers'
   ];
   const lines = [headers.map((h) => escapeCsvCell(h, { protectFormula: false })).join(',')];
   for (const s of scans || []) {
@@ -49,11 +49,15 @@ export function buildScansCsv(scans = []) {
       variance === '' ? '' : formatTabletNumber(variance),
       Number(s.trayCount || s.trays?.length || 1),
       Number(s.confidenceThreshold ?? 0.50).toFixed(2),
-      s.notes || ''
+      s.notes || '',
+      s.verifierInitials || '',
+      s.doubleCountVerified ? 'Yes' : 'No',
+      s.doubleCountVerified ? (s.secondVerifierInitials || '') : '',
+      Number(s.outlierCount ?? 0)
     ];
     lines.push(row.map((cell, idx) => {
-      // Do not prefix numeric variance values like "-2" with an apostrophe when strictly numeric.
-      const isNum = [3, 4, 5, 6, 7, 8, 9, 10].includes(idx);
+      // Do not prefix numeric variance/count values like "-2" with an apostrophe when strictly numeric.
+      const isNum = [3, 4, 5, 6, 7, 8, 9, 10, 15].includes(idx);
       return escapeCsvCell(cell, { protectFormula: !isNum });
     }).join(','));
   }
@@ -245,7 +249,8 @@ function concatUint8(chunks) {
 
 /**
  * Build a valid PDF 1.4 audit sheet Blob completely on device.
- * Supports optional embedded JPEG tray image (`jpegBytes`, `jpegWidth`, `jpegHeight`).
+ * Supports optional embedded JPEG tray image (`jpegBytes`, `jpegWidth`, `jpegHeight`)
+ * and optional `extraPages` for multi-tray batches.
  */
 export function buildAuditPdfBlob({
   title = 'BeanScanner.ca Audit Report',
@@ -256,118 +261,146 @@ export function buildAuditPdfBlob({
   footer = 'Decision-support count record generated offline on device by BeanScanner.ca. Not medical verification.',
   jpegBytes = null,
   jpegWidth = 0,
-  jpegHeight = 0
+  jpegHeight = 0,
+  extraPages = []
 } = {}) {
   const enc = new TextEncoder();
   const pageW = 612;
   const pageH = 792;
   const margin = 44;
-  const hasImage = jpegBytes instanceof Uint8Array && jpegBytes.length > 0 && jpegWidth > 0 && jpegHeight > 0;
 
-  const ops = [];
-  let y = pageH - margin;
+  const renderPage = (spec) => {
+    const pHasImg = spec.jpegBytes instanceof Uint8Array && spec.jpegBytes.length > 0 && spec.jpegWidth > 0 && spec.jpegHeight > 0;
+    const ops = [];
+    let y = pageH - margin;
 
-  // Header band
-  ops.push('0.09 0.11 0.16 rg');
-  ops.push(`${margin} ${y - 46} ${pageW - margin * 2} 48 re f`);
-  ops.push('1 1 1 rg');
-  ops.push(`BT /F2 17 Tf ${margin + 14} ${y - 24} Td (${toPdfSafeAscii(title, 68)}) Tj ET`);
-  if (subtitle) {
-    ops.push('0.75 0.80 0.88 rg');
-    ops.push(`BT /F1 9.5 Tf ${margin + 14} ${y - 38} Td (${toPdfSafeAscii(subtitle, 96)}) Tj ET`);
-  }
-  y -= 66;
-
-  // Key/value summary lines
-  ops.push('0.12 0.15 0.20 rg');
-  for (const [k, v] of rows || []) {
-    if (y < margin + 90) break;
-    ops.push(`BT /F2 10 Tf ${margin} ${y} Td (${toPdfSafeAscii(k, 32)}:) Tj ET`);
-    ops.push(`BT /F1 10 Tf ${margin + 135} ${y} Td (${toPdfSafeAscii(v, 76)}) Tj ET`);
-    y -= 16;
-  }
-
-  // Optional embedded tray image
-  if (hasImage && y > 220) {
-    y -= 8;
-    const maxImgW = pageW - margin * 2;
-    const maxImgH = Math.min(310, y - 90);
-    const scale = Math.min(maxImgW / jpegWidth, maxImgH / jpegHeight);
-    const drawW = Math.max(10, jpegWidth * scale);
-    const drawH = Math.max(10, jpegHeight * scale);
-    const drawX = margin + (maxImgW - drawW) / 2;
-    const drawY = y - drawH;
-    ops.push('q');
-    ops.push(`${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawY.toFixed(2)} cm`);
-    ops.push('/Im1 Do');
-    ops.push('Q');
-    ops.push('0.78 0.82 0.88 RG 0.75 w');
-    ops.push(`${drawX.toFixed(2)} ${drawY.toFixed(2)} ${drawW.toFixed(2)} ${drawH.toFixed(2)} re S`);
-    y = drawY - 20;
-  }
-
-  // Optional compact tabular section
-  if (Array.isArray(tableHeaders) && tableHeaders.length && Array.isArray(tableRows) && tableRows.length && y > margin + 60) {
-    y -= 6;
-    const usableW = pageW - margin * 2;
-    const colW = usableW / tableHeaders.length;
-    ops.push('0.92 0.94 0.97 rg');
-    ops.push(`${margin} ${y - 4} ${usableW} 16 re f`);
+    // Header band
     ops.push('0.09 0.11 0.16 rg');
-    tableHeaders.forEach((h, i) => {
-      ops.push(`BT /F2 8.5 Tf ${(margin + i * colW + 3).toFixed(1)} ${y + 1} Td (${toPdfSafeAscii(h, 24)}) Tj ET`);
-    });
-    y -= 16;
-
-    for (const trow of tableRows) {
-      if (y < margin + 36) {
-        ops.push('0.45 0.48 0.54 rg');
-        ops.push(`BT /F1 8 Tf ${margin} ${y} Td (... additional rows omitted on page 1; export CSV for full log) Tj ET`);
-        break;
-      }
-      ops.push('0.15 0.18 0.24 rg');
-      trow.forEach((cell, i) => {
-        ops.push(`BT /F1 8 Tf ${(margin + i * colW + 3).toFixed(1)} ${y} Td (${toPdfSafeAscii(cell, 24)}) Tj ET`);
-      });
-      ops.push('0.88 0.90 0.93 RG 0.5 w');
-      ops.push(`${margin} ${y - 4} m ${pageW - margin} ${y - 4} l S`);
-      y -= 14;
+    ops.push(`${margin} ${y - 46} ${pageW - margin * 2} 48 re f`);
+    ops.push('1 1 1 rg');
+    ops.push(`BT /F2 17 Tf ${margin + 14} ${y - 24} Td (${toPdfSafeAscii(spec.title, 68)}) Tj ET`);
+    if (spec.subtitle) {
+      ops.push('0.75 0.80 0.88 rg');
+      ops.push(`BT /F1 9.5 Tf ${margin + 14} ${y - 38} Td (${toPdfSafeAscii(spec.subtitle, 96)}) Tj ET`);
     }
-  }
+    y -= 66;
 
-  // Footer
-  ops.push('0.42 0.46 0.52 rg');
-  ops.push(`BT /F1 8 Tf ${margin} ${margin - 8} Td (${toPdfSafeAscii(footer, 118)}) Tj ET`);
+    // Key/value summary lines
+    ops.push('0.12 0.15 0.20 rg');
+    for (const [k, v] of spec.rows || []) {
+      if (y < margin + 90) break;
+      ops.push(`BT /F2 10 Tf ${margin} ${y} Td (${toPdfSafeAscii(k, 32)}:) Tj ET`);
+      ops.push(`BT /F1 10 Tf ${margin + 135} ${y} Td (${toPdfSafeAscii(v, 76)}) Tj ET`);
+      y -= 16;
+    }
 
-  const contentBytes = enc.encode(ops.join('\n') + '\n');
+    // Optional embedded tray image
+    if (pHasImg && y > 220) {
+      y -= 8;
+      const maxImgW = pageW - margin * 2;
+      const maxImgH = Math.min(spec.isExtra ? 520 : 310, y - 90);
+      const scale = Math.min(maxImgW / spec.jpegWidth, maxImgH / spec.jpegHeight);
+      const drawW = Math.max(10, spec.jpegWidth * scale);
+      const drawH = Math.max(10, spec.jpegHeight * scale);
+      const drawX = margin + (maxImgW - drawW) / 2;
+      const drawY = y - drawH;
+      ops.push('q');
+      ops.push(`${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${drawX.toFixed(2)} ${drawY.toFixed(2)} cm`);
+      ops.push('/Im1 Do');
+      ops.push('Q');
+      ops.push('0.78 0.82 0.88 RG 0.75 w');
+      ops.push(`${drawX.toFixed(2)} ${drawY.toFixed(2)} ${drawW.toFixed(2)} ${drawH.toFixed(2)} re S`);
+      y = drawY - 20;
+    }
 
-  const objects = [];
-  // 1: Catalog, 2: Pages, 3: Page, 4: Font Helvetica, 5: Font Helvetica-Bold, 6: Content, 7: Optional Image
-  objects.push(enc.encode('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'));
-  objects.push(enc.encode('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n'));
-  const xObjEntry = hasImage ? ' /XObject << /Im1 7 0 R >>' : '';
-  objects.push(enc.encode(
-    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] ` +
-    `/Resources << /Font << /F1 4 0 R /F2 5 0 R >>${xObjEntry} >> /Contents 6 0 R >>\nendobj\n`
-  ));
-  objects.push(enc.encode('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n'));
-  objects.push(enc.encode('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n'));
-  objects.push(concatUint8([
-    enc.encode(`6 0 obj\n<< /Length ${contentBytes.length} >>\nstream\n`),
-    contentBytes,
-    enc.encode('\nendstream\nendobj\n')
-  ]));
-  if (hasImage) {
+    // Optional compact tabular section
+    if (Array.isArray(spec.tableHeaders) && spec.tableHeaders.length && Array.isArray(spec.tableRows) && spec.tableRows.length && y > margin + 60) {
+      y -= 6;
+      const usableW = pageW - margin * 2;
+      const colW = usableW / spec.tableHeaders.length;
+      ops.push('0.92 0.94 0.97 rg');
+      ops.push(`${margin} ${y - 4} ${usableW} 16 re f`);
+      ops.push('0.09 0.11 0.16 rg');
+      spec.tableHeaders.forEach((h, i) => {
+        ops.push(`BT /F2 8.5 Tf ${(margin + i * colW + 3).toFixed(1)} ${y + 1} Td (${toPdfSafeAscii(h, 24)}) Tj ET`);
+      });
+      y -= 16;
+
+      for (const trow of spec.tableRows) {
+        if (y < margin + 36) {
+          ops.push('0.45 0.48 0.54 rg');
+          ops.push(`BT /F1 8 Tf ${margin} ${y} Td (... additional rows omitted on page 1; export CSV for full log) Tj ET`);
+          break;
+        }
+        ops.push('0.15 0.18 0.24 rg');
+        trow.forEach((cell, i) => {
+          ops.push(`BT /F1 8 Tf ${(margin + i * colW + 3).toFixed(1)} ${y} Td (${toPdfSafeAscii(cell, 24)}) Tj ET`);
+        });
+        ops.push('0.88 0.90 0.93 RG 0.5 w');
+        ops.push(`${margin} ${y - 4} m ${pageW - margin} ${y - 4} l S`);
+        y -= 14;
+      }
+    }
+
+    // Footer
+    ops.push('0.42 0.46 0.52 rg');
+    ops.push(`BT /F1 8 Tf ${margin} ${margin - 8} Td (${toPdfSafeAscii(spec.footer || footer, 118)}) Tj ET`);
+
+    return {
+      hasImg: pHasImg,
+      contentBytes: enc.encode(ops.join('\n') + '\n'),
+      jpegBytes: spec.jpegBytes,
+      jpegWidth: spec.jpegWidth,
+      jpegHeight: spec.jpegHeight
+    };
+  };
+
+  const pageSpecs = [
+    { title, subtitle, rows, tableHeaders, tableRows, footer, jpegBytes, jpegWidth, jpegHeight, isExtra: false },
+    ...(Array.isArray(extraPages) ? extraPages.filter(Boolean).map((p) => ({ ...p, isExtra: true })) : [])
+  ];
+  const rendered = pageSpecs.map(renderPage);
+
+  // Allocate object IDs dynamically:
+  // 1: Catalog, 2: Pages, 3: F1 (Helvetica), 4: F2 (Helvetica-Bold)
+  // For each page: Page obj, Contents obj, optional Image XObject
+  const objects = new Array(4);
+  objects[0] = enc.encode('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  objects[2] = enc.encode('3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n');
+  objects[3] = enc.encode('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n');
+
+  const pageIds = [];
+  let nextId = 5;
+  for (const p of rendered) {
+    const pageId = nextId++;
+    const contentId = nextId++;
+    const imgId = p.hasImg ? nextId++ : null;
+    pageIds.push(pageId);
+
+    const xObjEntry = imgId ? ` /XObject << /Im1 ${imgId} 0 R >>` : '';
+    objects.push(enc.encode(
+      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] ` +
+      `/Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xObjEntry} >> /Contents ${contentId} 0 R >>\nendobj\n`
+    ));
     objects.push(concatUint8([
-      enc.encode(
-        `7 0 obj\n<< /Type /XObject /Subtype /Image /Width ${Math.round(jpegWidth)} ` +
-        `/Height ${Math.round(jpegHeight)} /ColorSpace /DeviceRGB /BitsPerComponent 8 ` +
-        `/Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
-      ),
-      jpegBytes,
+      enc.encode(`${contentId} 0 obj\n<< /Length ${p.contentBytes.length} >>\nstream\n`),
+      p.contentBytes,
       enc.encode('\nendstream\nendobj\n')
     ]));
+    if (imgId) {
+      objects.push(concatUint8([
+        enc.encode(
+          `${imgId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${Math.round(p.jpegWidth)} ` +
+          `/Height ${Math.round(p.jpegHeight)} /ColorSpace /DeviceRGB /BitsPerComponent 8 ` +
+          `/Filter /DCTDecode /Length ${p.jpegBytes.length} >>\nstream\n`
+        ),
+        p.jpegBytes,
+        enc.encode('\nendstream\nendobj\n')
+      ]));
+    }
   }
+  const kids = pageIds.map((id) => `${id} 0 R`).join(' ');
+  objects[1] = enc.encode(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageIds.length} >>\nendobj\n`);
 
   const header = enc.encode('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
   const chunks = [header];

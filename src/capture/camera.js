@@ -40,14 +40,19 @@ export async function openLiveCameraModal({
   let reticleEl = null;
   let errorText = null;
   let closeModal = null;
+  let activeModalEl = null;
+  let retryBtn = null;
   let sampleTimer = null;
   let sampleCanvas = null;
   let previewCanvas = null;
   let prevGray = null;
+  let lastMetrics = null;
   let autoShutter = false;
   let liveOutlines = false;
   let outlineLoopToken = 0;
   let outlineBusy = false;
+  let activeVideoTrack = null;
+  let onTrackEnded = null;
   const stillnessTracker = createStillnessTracker({ requiredMs: 520, maxMotion: 3.8, minSharpness: 38 });
 
   const syncPreviewAspect = () => {
@@ -227,6 +232,11 @@ export async function openLiveCameraModal({
   const stopStream = () => {
     stopSampler();
     if (liveOverlayCanvas) releaseCanvas(liveOverlayCanvas);
+    if (activeVideoTrack && onTrackEnded) {
+      try { activeVideoTrack.removeEventListener('ended', onTrackEnded); } catch (_) { /* ignore */ }
+    }
+    activeVideoTrack = null;
+    onTrackEnded = null;
     try { stream?.getTracks?.().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
     stream = null;
     if (videoEl) {
@@ -250,6 +260,7 @@ export async function openLiveCameraModal({
             const frame = ctx.getImageData(0, 0, sampleCanvas.width, sampleCanvas.height);
             const metrics = analyzeLiveFrame(frame.data, sampleCanvas.width, sampleCanvas.height, prevGray);
             prevGray = metrics.gray;
+            lastMetrics = metrics;
             if (qualityPill) {
               qualityPill.hidden = false;
               qualityPill.textContent = metrics.label;
@@ -293,6 +304,61 @@ export async function openLiveCameraModal({
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   const canPreviewOutlines = Boolean(detector && typeof detector.detectPreview === 'function');
+
+  const startCameraStream = async (modal) => {
+    if (!modal || modalClosed) return;
+    const errEl = modal.querySelector('#camera-error');
+    const spin = modal.querySelector('.camera-spinner');
+    const fallback = modal.querySelector('#camera-fallback-btn');
+    if (errEl) errEl.hidden = true;
+    if (retryBtn) retryBtn.hidden = true;
+    if (spin) spin.hidden = false;
+    stopStream();
+    try {
+      const acquired = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          frameRate: { ideal: 30, max: 30 }
+        }
+      });
+      if (modalClosed) {
+        try { acquired.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
+        return;
+      }
+      stream = acquired;
+      const track = stream.getVideoTracks?.()[0] || null;
+      if (track && typeof track.addEventListener === 'function') {
+        activeVideoTrack = track;
+        onTrackEnded = () => {
+          if (modalClosed) return;
+          stopSampler();
+          errorText = 'Camera disconnected. Reconnect your camera and tap Retry, or use Upload photo.';
+          const eNode = modal.querySelector('#camera-error');
+          if (eNode) { eNode.textContent = errorText; eNode.hidden = false; }
+          if (retryBtn) retryBtn.hidden = false;
+          if (fallback) fallback.hidden = false;
+        };
+        track.addEventListener('ended', onTrackEnded);
+      }
+      videoEl.srcObject = stream;
+      await videoEl.play().catch(() => {});
+      syncPreviewAspect();
+      if (spin) spin.hidden = true;
+      startSampler();
+    } catch (err) {
+      if (modalClosed) return;
+      errorText = err?.name === 'NotAllowedError'
+        ? 'Camera permission was denied. Allow camera access, or use the system camera or Upload photo.'
+        : (err?.message || 'Could not start the camera.');
+      if (errEl) { errEl.textContent = errorText; errEl.hidden = false; }
+      if (spin) spin.hidden = true;
+      if (retryBtn) retryBtn.hidden = false;
+      if (fallback) fallback.hidden = false;
+    }
+  };
 
   const body = el('div', { class: 'camera-modal-body' },
     previewWrapEl = el('div', { class: 'camera-preview-wrap' },
@@ -361,6 +427,10 @@ export async function openLiveCameraModal({
     ),
     el('p', { class: 'field-help', text: 'Camera preview and optional live outlines stay on this device. Capture creates one high-resolution still – no video is uploaded or stored.' }),
     el('p', { class: 'form-error', id: 'camera-error', role: 'alert', hidden: true }),
+    retryBtn = el('button', {
+      type: 'button', class: 'btn btn-secondary btn-block', id: 'camera-retry-btn', hidden: true,
+      on: { click: () => startCameraStream(activeModalEl) }
+    }, icon('refresh', 18), el('span', { text: 'Retry camera' })),
     el('button', {
       type: 'button', class: 'btn btn-secondary btn-block', id: 'camera-fallback-btn', hidden: true,
       on: {
@@ -392,40 +462,9 @@ export async function openLiveCameraModal({
         }
       ],
       onOpen: async ({ modal, close }) => {
+        activeModalEl = modal;
         closeModal = close;
-        try {
-          const acquired = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-              frameRate: { ideal: 30, max: 30 }
-            }
-          });
-          if (modalClosed) {
-            try { acquired.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
-            return;
-          }
-          stream = acquired;
-          videoEl.srcObject = stream;
-          await videoEl.play().catch(() => {});
-          syncPreviewAspect();
-          const spin = modal.querySelector('.camera-spinner');
-          if (spin) spin.hidden = true;
-          startSampler();
-        } catch (err) {
-          if (modalClosed) return;
-          errorText = err?.name === 'NotAllowedError'
-            ? 'Camera permission was denied. Allow camera access, or use the system camera or Upload photo.'
-            : (err?.message || 'Could not start the camera.');
-          const errEl = modal.querySelector('#camera-error');
-          if (errEl) { errEl.textContent = errorText; errEl.hidden = false; }
-          const spin = modal.querySelector('.camera-spinner');
-          if (spin) spin.hidden = true;
-          const fallback = modal.querySelector('#camera-fallback-btn');
-          if (fallback) fallback.hidden = false;
-        }
+        await startCameraStream(modal);
       }
     });
   } finally {
@@ -435,6 +474,13 @@ export async function openLiveCameraModal({
     stopStream();
   }
   if (result === 'capture' && capturedCanvas) {
+    if (lastMetrics?.glare) {
+      toast?.('Captured with glare – verify highlighted markers carefully.', 'warning', 4500);
+    } else if (lastMetrics?.blurry) {
+      toast?.('Captured while slightly blurry – double-check close or touching pills.', 'warning', 4500);
+    } else if (lastMetrics?.dark) {
+      toast?.('Captured in low light – double-check dark edges and shadows.', 'warning', 4500);
+    }
     setBusy('Preparing photo on device…');
     try {
       const blob = await canvasToBlob(capturedCanvas, 'image/jpeg', 0.94);

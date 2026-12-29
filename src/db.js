@@ -293,6 +293,16 @@ export function buildScanRecord(scan, existing = null) {
   const tabletTotal = Number(trays.reduce((sum, t) => sum + (Number(t.tabletTotal ?? t.count) || 0), 0).toFixed(1));
   const rawTarget = scan.targetCount !== undefined ? scan.targetCount : existing?.targetCount;
   const targetCount = Number(rawTarget) > 0 ? Number(Number(rawTarget).toFixed(1)) : null;
+  const verifierInitials = String(scan.verifierInitials ?? existing?.verifierInitials ?? '').trim().slice(0, 16);
+  const doubleCountVerified = Boolean(scan.doubleCountVerified ?? existing?.doubleCountVerified ?? false);
+  const secondVerifierInitials = doubleCountVerified
+    ? String(scan.secondVerifierInitials ?? existing?.secondVerifierInitials ?? '').trim().slice(0, 16)
+    : '';
+  const outlierCount = trays.reduce((sum, t) => {
+    const raw = deserializeRawDetections(t.rawDetections || [], { prefix: t.id || 'det' });
+    const vis = visibleDetections(raw, threshold, t.roi || null);
+    return sum + vis.filter((d) => d.outlier).length;
+  }, 0);
   const first = trays[0] || null;
   return {
     id: scan.id || existing?.id || uid('scan'),
@@ -301,6 +311,10 @@ export function buildScanRecord(scan, existing = null) {
     updatedAt: now,
     label: String(scan.label ?? existing?.label ?? '').slice(0, 200).trim(),
     notes: String(scan.notes ?? existing?.notes ?? '').slice(0, 2000).trim(),
+    verifierInitials,
+    doubleCountVerified,
+    secondVerifierInitials,
+    outlierCount,
     count,
     halfCount,
     tabletTotal,
@@ -361,10 +375,14 @@ export async function getAllScans() {
   return scans.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 }
 
-export async function saveScanDetails(id, { label, notes }) {
+export async function saveScanDetails(id, { label, notes, verifierInitials, doubleCountVerified, secondVerifierInitials }) {
   const existing = await getScan(id);
   if (!existing) throw new Error('Scan not found');
-  return saveScan({ ...existing, label, notes, trays: existing.trays });
+  const next = { ...existing, label, notes, trays: existing.trays };
+  if (verifierInitials !== undefined) next.verifierInitials = verifierInitials;
+  if (doubleCountVerified !== undefined) next.doubleCountVerified = Boolean(doubleCountVerified);
+  if (secondVerifierInitials !== undefined) next.secondVerifierInitials = secondVerifierInitials;
+  return saveScan(next);
 }
 
 export async function deleteScan(id) {
@@ -557,7 +575,15 @@ export async function setSetting(key, value) {
 
 export async function getPreferences() {
   const prefs = await getSetting('preferences', {});
-  return { retentionDays: 0, autoLockMinutes: 0, highResZoom: true, overlayStyle: 'boxes', ...(prefs && typeof prefs === 'object' ? prefs : {}) };
+  return {
+    retentionDays: 0,
+    autoLockMinutes: 0,
+    highResZoom: true,
+    overlayStyle: 'boxes',
+    markerPalette: 'default',
+    markerSize: 'md',
+    ...(prefs && typeof prefs === 'object' ? prefs : {})
+  };
 }
 
 export async function savePreferences(patch) {
@@ -1316,6 +1342,9 @@ export async function buildBackup() {
     updatedAt: scan.updatedAt || scan.timestamp,
     label: scan.label || '',
     notes: scan.notes || '',
+    verifierInitials: scan.verifierInitials || '',
+    doubleCountVerified: Boolean(scan.doubleCountVerified),
+    secondVerifierInitials: scan.secondVerifierInitials || '',
     count: scan.count,
     halfCount: Number(scan.halfCount) || 0,
     tabletTotal: Number(scan.tabletTotal ?? scan.count) || 0,
@@ -1561,6 +1590,16 @@ function sanitizeScan(raw, index) {
     updatedAt: raw.updatedAt ? safeIso(raw.updatedAt, `${field}.updatedAt`) : timestamp,
     label: safeString(raw.label, 200, `${field}.label`).trim(),
     notes: safeString(raw.notes, 2000, `${field}.notes`).trim(),
+    verifierInitials: safeString(raw.verifierInitials, 16, `${field}.verifierInitials`).trim(),
+    doubleCountVerified: Boolean(raw.doubleCountVerified),
+    secondVerifierInitials: raw.doubleCountVerified
+      ? safeString(raw.secondVerifierInitials, 16, `${field}.secondVerifierInitials`).trim()
+      : '',
+    outlierCount: trays.reduce((n, t) => {
+      const raw = deserializeRawDetections(t.rawDetections || [], { prefix: t.id || 'det' });
+      const vis = visibleDetections(raw, threshold, t.roi || null);
+      return n + vis.filter((d) => d.outlier).length;
+    }, 0),
     count,
     halfCount,
     tabletTotal,

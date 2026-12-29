@@ -52,10 +52,19 @@ export function buildHistoryView(ctx) {
               ? `Exact ${formatTabletNumber(scan.targetCount)}`
               : `Target ${formatTabletNumber(scan.targetCount)}`
           }) : null,
-          trayCount > 1 ? el('span', { class: 'pill-badge badge-accent', text: `${trayCount} trays` }) : null
+          trayCount > 1 ? el('span', { class: 'pill-badge badge-accent', text: `${trayCount} trays` }) : null,
+          scan.doubleCountVerified ? el('span', { class: 'pill-badge badge-verified', text: '2× verified' }) : null
         ),
         el('p', { class: `scan-label ${scan.label ? '' : 'is-muted'}`, text: scan.label || 'Unlabeled scan' }),
-        el('p', { class: 'scan-meta', text: `${formatDateTime(scan.timestamp)}${scan.notes ? ' · has notes' : ''}` })
+        el('p', {
+          class: 'scan-meta',
+          text: [
+            formatDateTime(scan.timestamp),
+            scan.verifierInitials ? `by ${scan.verifierInitials}` : '',
+            scan.doubleCountVerified && scan.secondVerifierInitials ? `2nd: ${scan.secondVerifierInitials}` : '',
+            scan.notes ? 'has notes' : ''
+          ].filter(Boolean).join(' · ')
+        })
       )
     );
     const actions = el('div', { class: 'scan-actions' },
@@ -74,6 +83,9 @@ export function openScanDetailsModal(scan, ctx) {
   const { db, state, showModal, refreshData, broadcastDataChanged, toast, renderCurrentTab, getDrugAutofillCatalog, saveCustomDrugFromField, openManageCustomDrugs } = ctx;
   const labelId = 'history-edit-label';
   const notesId = 'history-edit-notes';
+  const verifierId = 'history-edit-verifier';
+  const doubleId = 'history-edit-double';
+  const secondId = 'history-edit-second';
   const drugField = createDrugLabelField({
     idPrefix: 'history-edit',
     nameInputId: labelId,
@@ -85,13 +97,32 @@ export function openScanDetailsModal(scan, ctx) {
     onManageCustom: openManageCustomDrugs ? () => openManageCustomDrugs() : null,
     compact: true
   });
+  const secondWrap = el('label', { class: 'field audit-second-field', for: secondId, hidden: !scan.doubleCountVerified },
+    el('span', { class: 'field-label', text: '2nd initials' }),
+    el('input', { type: 'text', id: secondId, class: 'input', maxlength: '16', placeholder: 'e.g. AB', value: scan.secondVerifierInitials || '' })
+  );
+  const doubleCheck = el('input', {
+    type: 'checkbox', id: doubleId, checked: Boolean(scan.doubleCountVerified),
+    on: { change: (ev) => { secondWrap.hidden = !ev.target.checked; } }
+  });
   const body = el('form', { class: 'form-stack', on: { submit: (e) => e.preventDefault() } },
     drugField.root,
     el('label', { class: 'field', for: notesId },
       el('span', { class: 'field-label', text: 'Notes' }),
-      el('textarea', { id: notesId, class: 'input', rows: '4', maxlength: '2000', placeholder: 'Optional notes', value: scan.notes || '' })
+      el('textarea', { id: notesId, class: 'input', rows: '3', maxlength: '2000', placeholder: 'Optional notes', value: scan.notes || '' })
     ),
-    el('p', { class: 'field-help', text: 'Stats update automatically if you change the label. Text is rendered safely and stored only on this device.' })
+    el('div', { class: 'audit-fields-row' },
+      el('label', { class: 'field audit-verifier-field', for: verifierId },
+        el('span', { class: 'field-label', text: 'Verifier initials' }),
+        el('input', { type: 'text', id: verifierId, class: 'input', maxlength: '16', placeholder: 'e.g. KJ', value: scan.verifierInitials || '' })
+      ),
+      el('label', { class: 'audit-check-label', for: doubleId },
+        doubleCheck,
+        el('span', { text: '2nd count verified' })
+      ),
+      secondWrap
+    ),
+    el('p', { class: 'field-help', text: 'Stats update automatically if you change the label. Audit initials and text stay only on this device.' })
   );
   showModal({
     title: 'Edit scan details', size: 'sm', body,
@@ -102,8 +133,17 @@ export function openScanDetailsModal(scan, ctx) {
         onClick: async () => {
           const labelVal = drugField.getValue();
           const notesVal = document.getElementById(notesId)?.value || '';
+          const verifierVal = document.getElementById(verifierId)?.value || '';
+          const doubleVal = Boolean(document.getElementById(doubleId)?.checked);
+          const secondVal = doubleVal ? (document.getElementById(secondId)?.value || '') : '';
           try {
-            await db.saveScanDetails(scan.id, { label: labelVal.trim(), notes: notesVal.trim() });
+            await db.saveScanDetails(scan.id, {
+              label: labelVal.trim(),
+              notes: notesVal.trim(),
+              verifierInitials: verifierVal.trim(),
+              doubleCountVerified: doubleVal,
+              secondVerifierInitials: secondVal.trim()
+            });
             await refreshData();
             broadcastDataChanged('scan-details');
             toast('Scan details updated.', 'success');

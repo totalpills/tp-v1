@@ -801,6 +801,15 @@ textarea.input { resize: vertical; min-height: 74px; }
 .details-summary .panel-title { flex: 1; }
 .details-value-preview { font-size: 12px; color: var(--color-text-tertiary); max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .details-body { display: flex; flex-direction: column; gap: 7px; border-top: 1px solid var(--color-border); }
+.audit-fields-row { display: grid; grid-template-columns: minmax(84px, 1fr) auto minmax(84px, 1fr); gap: 8px; align-items: end; }
+.audit-fields-row .input { min-height: 34px; padding: 5px 8px; font-size: 13px; }
+.audit-check-label { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; font-size: 12px; color: var(--color-text-secondary); white-space: nowrap; cursor: pointer; }
+.audit-check-label input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--color-primary); }
+.badge-verified { background: color-mix(in srgb, var(--color-success) 18%, transparent); color: var(--color-success); border-color: color-mix(in srgb, var(--color-success) 45%, transparent); }
+@media (max-width: 420px) {
+  .audit-fields-row { grid-template-columns: 1fr 1fr; }
+  .audit-check-label { grid-column: 1 / -1; }
+}
 
 /* Identify */
 .identify-panel .panel-head { background: color-mix(in srgb, var(--color-primary) 10%, var(--color-bg-secondary)); }

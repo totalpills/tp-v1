@@ -10,7 +10,7 @@ import { APP_VERSION_LABEL } from './utils/version.js';
 import {
   CONFIDENCE_MIN, CONFIDENCE_MAX, CONFIDENCE_DEFAULT,
   visibleDetections, serializeRawDetections, deserializeRawDetections,
-  fromSpecDetections, removeDetection, addManualDetection, hitTest,
+  fromSpecDetections, removeDetection, moveDetection, addManualDetection, hitTest,
   computeOutliers, cropRectWithPadding, normalizeRoiRect,
   toggleHalfDetection, summarizeTabletCounts, formatTabletNumber,
   listUncertainDetections, confirmUncertainDetection, computeTargetDelta
@@ -34,7 +34,7 @@ import { assetUrl } from './vision/ort-runtime.js';
 import {
   loadPhotoFile, blobToCanvas, canvasToBlob, canvasToPngBlob, releaseCanvas
 } from './imaging/image-loader.js';
-import { DualCanvasViewer, drawOverlayToContext } from './imaging/canvas-view.js';
+import { DualCanvasViewer, drawOverlayToContext, OVERLAY_PALETTES } from './imaging/canvas-view.js';
 import * as db from './db.js';
 import { createPwa } from './pwa.js';
 import { toast, showModal, confirmDialog, closeActiveModal } from './ui/feedback.js';
@@ -179,6 +179,22 @@ function storedTheme() {
     const t = localStorage.getItem('beanscanner.theme');
     return t === 'light' ? 'light' : 'dark';
   } catch (_) { return 'dark'; }
+}
+
+function applyMarkerPalette(palette = 'default') {
+  const root = document.documentElement;
+  const spec = OVERLAY_PALETTES[palette];
+  if (spec) {
+    root.style.setProperty('--overlay-ai', spec.ai);
+    root.style.setProperty('--overlay-manual', spec.manual);
+    root.style.setProperty('--overlay-outlier', spec.outlier);
+    root.style.setProperty('--overlay-selected', spec.selected);
+  } else {
+    root.style.removeProperty('--overlay-ai');
+    root.style.removeProperty('--overlay-manual');
+    root.style.removeProperty('--overlay-outlier');
+    root.style.removeProperty('--overlay-selected');
+  }
 }
 
 function applyTheme(theme, { persist = true } = {}) {
@@ -486,7 +502,7 @@ function renderScanView() {
 }
 
 function clearScanDomRefs() {
-  for (const key of ['viewerWrap', 'viewerCard', 'awaitingCard', 'purgedCard', 'editorBanners', 'emptyBanners', 'trayStrip', 'countValue', 'countLabel', 'batchLine', 'statusLine', 'identifyPanel', 'saveBtn', 'saveTitle', 'saveSub', 'newPhotoBtn', 'newUploadBtn', 'addTrayBtn', 'discardBtn', 'discardLabel', 'labelInput', 'notesInput', 'overlayToggle', 'numbersToggle', 'markerStyleToggle', 'opacityRange', 'confidenceRange', 'opacityValue', 'confidenceValue', 'confidenceVisible', 'photoInput', 'cameraPhotoInput', 'trayPhotoInput', 'lastSavedBanner', 'editorRoot', 'displayPanel']) {
+  for (const key of ['viewerWrap', 'viewerCard', 'awaitingCard', 'purgedCard', 'editorBanners', 'emptyBanners', 'trayStrip', 'countValue', 'countLabel', 'batchLine', 'statusLine', 'identifyPanel', 'saveBtn', 'saveTitle', 'saveSub', 'newPhotoBtn', 'newUploadBtn', 'addTrayBtn', 'discardBtn', 'discardLabel', 'labelInput', 'notesInput', 'verifierInitialsInput', 'doubleCountCheck', 'secondVerifierInput', 'overlayToggle', 'numbersToggle', 'markerStyleToggle', 'opacityRange', 'confidenceRange', 'opacityValue', 'confidenceValue', 'confidenceVisible', 'photoInput', 'cameraPhotoInput', 'trayPhotoInput', 'lastSavedBanner', 'editorRoot', 'displayPanel']) {
     dom[key] = null;
   }
 }
@@ -799,6 +815,7 @@ function refreshTrayDerived(tray) {
   tray.brokenCount = summary.halfCount;
   tray.tabletTotal = summary.tabletTotal;
   tray.excludedByRoiCount = tray.excludedDetections.length;
+  tray.outlierDetections = tray.detections.filter((d) => d.outlier);
   tray.uncertainDetections = listUncertainDetections(tray.detections, threshold);
 }
 
@@ -876,6 +893,9 @@ async function persistActiveSessionNow() {
   const session = {
     scanId: e.scanId, timestamp: e.timestamp,
     label: e.label, notes: e.notes,
+    verifierInitials: e.verifierInitials || '',
+    doubleCountVerified: Boolean(e.doubleCountVerified),
+    secondVerifierInitials: e.doubleCountVerified ? (e.secondVerifierInitials || '') : '',
     threshold: e.threshold, showOverlay: e.showOverlay, showNumbers: e.showNumbers, overlayStyle: e.overlayStyle || 'boxes', opacity: e.opacity,
     mode: e.mode, activeIndex: e.activeIndex, awaitingTray: e.awaitingTray,
     targetCount: Number(e.targetCount) > 0 ? Number(Number(e.targetCount).toFixed(1)) : null,
@@ -900,6 +920,9 @@ async function restoreEditorFromSession(session) {
   e.timestamp = session.timestamp || null;
   e.label = String(session.label || '').slice(0, 200);
   e.notes = String(session.notes || '').slice(0, 2000);
+  e.verifierInitials = String(session.verifierInitials || '').trim().slice(0, 16);
+  e.doubleCountVerified = Boolean(session.doubleCountVerified);
+  e.secondVerifierInitials = e.doubleCountVerified ? String(session.secondVerifierInitials || '').trim().slice(0, 16) : '';
   e.threshold = clamp(Number(session.threshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
   e.showOverlay = session.showOverlay !== false;
   e.showNumbers = session.showNumbers !== false;
@@ -1217,7 +1240,40 @@ function buildScanView() {
         el('span', { class: 'field-label', text: 'Notes' }),
         dom.notesInput = el('textarea', { id: 'notes-input', class: 'input', rows: '3', maxlength: '2000', placeholder: 'Optional notes about this count', value: e.notes, on: { input: (ev) => onNotesInput(ev.target.value) } })
       ),
-      el('p', { class: 'field-help', text: 'Labels power stats and history search-by-eye. Notes and custom drugs are stored only on this device.' })
+      el('div', { class: 'audit-fields-row' },
+        el('label', { class: 'field audit-verifier-field', for: 'verifier-initials-input' },
+          el('span', { class: 'field-label', text: 'Verifier initials' }),
+          dom.verifierInitialsInput = el('input', {
+            type: 'text', id: 'verifier-initials-input', class: 'input', maxlength: '16',
+            placeholder: 'e.g. KJ', value: e.verifierInitials || '',
+            on: { input: (ev) => { state.editor.verifierInitials = String(ev.target.value || '').slice(0, 16); persistDebounced(); } }
+          })
+        ),
+        el('label', { class: 'audit-check-label', for: 'double-count-check' },
+          dom.doubleCountCheck = el('input', {
+            type: 'checkbox', id: 'double-count-check', checked: Boolean(e.doubleCountVerified),
+            on: {
+              change: (ev) => {
+                state.editor.doubleCountVerified = Boolean(ev.target.checked);
+                if (!state.editor.doubleCountVerified) state.editor.secondVerifierInitials = '';
+                if (dom.secondVerifierInput?.parentElement) dom.secondVerifierInput.parentElement.hidden = !state.editor.doubleCountVerified;
+                if (dom.secondVerifierInput && !state.editor.doubleCountVerified) dom.secondVerifierInput.value = '';
+                persistDebounced();
+              }
+            }
+          }),
+          el('span', { text: '2nd count verified' })
+        ),
+        el('label', { class: 'field audit-second-field', for: 'second-verifier-input', hidden: !e.doubleCountVerified },
+          el('span', { class: 'field-label', text: '2nd initials' }),
+          dom.secondVerifierInput = el('input', {
+            type: 'text', id: 'second-verifier-input', class: 'input', maxlength: '16',
+            placeholder: 'e.g. AB', value: e.secondVerifierInitials || '',
+            on: { input: (ev) => { state.editor.secondVerifierInitials = String(ev.target.value || '').slice(0, 16); persistDebounced(); } }
+          })
+        )
+      ),
+      el('p', { class: 'field-help', text: 'Labels power stats and history search-by-eye. Notes, verifier initials and custom drugs stay only on this device.' })
     )
   );
   if (e.restoreNotice) details.open = true;
@@ -1250,7 +1306,8 @@ function mountViewerIfNeeded() {
   state.viewer = new DualCanvasViewer({
     container: dom.viewerWrap,
     onTap: (pt) => handleViewerTap(pt.x, pt.y),
-    onRoiChange: (rect) => applyActiveRoi(rect)
+    onRoiChange: (rect) => applyActiveRoi(rect),
+    onMoveDetection: ({ id, dx, dy }) => handleViewerMoveDetection(id, dx, dy)
   });
   state.viewer.setImage(active.sourceCanvas);
   syncViewerOptions();
@@ -1266,6 +1323,8 @@ function syncViewerOptions() {
     showOverlay: e.showOverlay,
     showNumbers: e.showNumbers,
     markerStyle: e.overlayStyle || 'boxes',
+    markerPalette: state.prefs?.markerPalette || 'default',
+    markerSize: state.prefs?.markerSize || 'md',
     opacity: e.opacity,
     selectedId: e.mode === 'identify' ? e.selectedDetectionId : null,
     reviewId: e.reviewDetectionId || null,
@@ -1305,6 +1364,38 @@ function renderEditorBanners() {
       icon('info', 17),
       el('span', { class: 'banner-copy', text: active.quality.hints[0] }),
       iconButton('x', 'Dismiss photo hint', () => { active.qualityDismissed = true; renderEditorBanners(); persistDebounced(); }, { size: 15 })
+    ));
+  }
+
+  if (active && active.detectionError && !e.awaitingTray) {
+    nodes.push(el('div', { class: 'banner banner-danger', id: 'detection-error-banner', role: 'alert' },
+      icon('warn', 18),
+      el('div', { class: 'banner-copy' },
+        el('strong', { text: 'Counting error: ' }),
+        el('span', { text: active.detectionError })
+      ),
+      el('div', { class: 'banner-actions' },
+        el('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-retry-ai-tray', text: 'Retry AI', on: { click: () => detectForTray(active, { replace: true }) } }),
+        iconButton('x', 'Dismiss error', () => { active.detectionError = null; renderEditorBanners(); }, { size: 15 })
+      )
+    ));
+  }
+
+  if (active && Array.isArray(active.outlierDetections) && active.outlierDetections.length > 0 && !active.outlierDismissed && !e.awaitingTray) {
+    const outCount = active.outlierDetections.length;
+    nodes.push(el('div', { class: 'banner banner-warning', id: 'outlier-banner' },
+      icon('warn', 17),
+      el('div', { class: 'banner-copy' },
+        el('strong', { text: `${outCount} possible mismatch${outCount === 1 ? '' : 'es'} flagged` }),
+        el('span', { text: ' – inspect size/color outliers before saving.' })
+      ),
+      el('div', { class: 'banner-actions' },
+        el('button', {
+          type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-inspect-outlier', text: 'Inspect',
+          on: { click: () => { const target = active.outlierDetections[0]; if (target) state.viewer?.focusDetection?.(target); } }
+        }),
+        iconButton('x', 'Dismiss mismatch notice', () => { active.outlierDismissed = true; renderEditorBanners(); }, { size: 15 })
+      )
     ));
   }
 
@@ -1631,6 +1722,17 @@ function undoLastDetectionEdit() {
   toast('Undid last change.', 'info', 1600);
   persistDebounced();
   return true;
+}
+
+function handleViewerMoveDetection(id, dx, dy) {
+  const active = activeTray();
+  if (!active || !active.sourceCanvas || !id) return;
+  if (Math.hypot(dx, dy) < 1) return;
+  pushUndoSnapshot(active);
+  active.rawDetections = moveDetection(active.rawDetections, id, dx, dy, active.width, active.height);
+  haptic(10);
+  afterDetectionsChanged(active);
+  persistDebounced();
 }
 
 function handleViewerTap(x, y) {
@@ -2640,6 +2742,7 @@ function addTrayFromPhoto(photo) {
 async function detectForTray(tray, { replace = false } = {}) {
   if (!tray || !tray.sourceCanvas) return;
   const wasReplace = replace;
+  tray.detectionError = null;
   setBusy(replace ? 'Recounting pills with the on-device detector…' : 'Counting pills on the device…');
   renderEditorBanners();
   try {
@@ -2672,7 +2775,11 @@ async function detectForTray(tray, { replace = false } = {}) {
     announce(`Counted ${tray.count} pills${result.mode === 'demo' ? ' in demo mode' : ''}.`);
     if (wasReplace) toast(`Recounted with AI: ${tray.count} pill${tray.count === 1 ? '' : 's'} detected.`, 'success');
   } catch (err) {
-    toast(`Counting failed: ${err?.message || err}`, 'error', 6000);
+    const msg = err?.name === 'InferenceTimeoutError'
+      ? 'AI inference timed out and the worker was restarted. Tap Retry AI or adjust boxes manually.'
+      : (err?.message || String(err));
+    tray.detectionError = msg;
+    toast(`Counting failed: ${msg}`, 'error', 6000);
     refreshTrayDerived(tray);
   } finally {
     setBusy(null);
@@ -2778,6 +2885,9 @@ async function saveScanNow() {
       timestamp: e.timestamp || new Date().toISOString(),
       label: e.label.trim(),
       notes: e.notes.trim(),
+      verifierInitials: (e.verifierInitials || '').trim(),
+      doubleCountVerified: Boolean(e.doubleCountVerified),
+      secondVerifierInitials: e.doubleCountVerified ? (e.secondVerifierInitials || '').trim() : '',
       confidenceThreshold: e.threshold,
       targetCount: Number(e.targetCount) > 0 ? Number(Number(e.targetCount).toFixed(1)) : null,
       batchId: existing?.batchId || (trays.length > 1 ? uid('batch') : null),
@@ -2922,6 +3032,9 @@ async function openScanInEditor(scan) {
     e.timestamp = scan.timestamp;
     e.label = scan.label || '';
     e.notes = scan.notes || '';
+    e.verifierInitials = scan.verifierInitials || '';
+    e.doubleCountVerified = Boolean(scan.doubleCountVerified);
+    e.secondVerifierInitials = e.doubleCountVerified ? (scan.secondVerifierInitials || '') : '';
     e.targetCount = Number(scan.targetCount) > 0 ? Number(Number(scan.targetCount).toFixed(1)) : null;
     e.threshold = clamp(Number(scan.confidenceThreshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
     const savedTrays = scan.trays || [];
@@ -2988,7 +3101,13 @@ function exportCurrentPng() {
   if (!active) { toast('No active tray to export.', 'info'); return; }
   if (!active.sourceCanvas || !state.viewer) { toast('This tray has no full-resolution photo to export.', 'info'); return; }
   try {
-    const canvas = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, markerStyle: state.editor.overlayStyle || 'boxes', includeSelection: false });
+    const canvas = state.viewer.getAnnotatedCanvas({
+      showNumbers: state.editor.showNumbers,
+      markerStyle: state.editor.overlayStyle || 'boxes',
+      markerPalette: state.prefs?.markerPalette || 'default',
+      markerSize: state.prefs?.markerSize || 'md',
+      includeSelection: false
+    });
     canvasToPngBlob(canvas).then((blob) => {
       const name = `${safeFilenamePart(state.editor.label || 'beanscanner')}-${localDateKey()}-${active.count}pills.png`;
       downloadBlob(blob, name);
@@ -3019,7 +3138,10 @@ async function exportScanPng(scan) {
       const markerStyle = state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes';
       drawOverlayToContext(ctx, {
         width: out.width, height: out.height, detections: visible, excludedDetections,
-        showNumbers: markerStyle !== 'dots', markerStyle, opacity: 1, selectedId: null,
+        showNumbers: markerStyle !== 'dots', markerStyle,
+        markerPalette: state.prefs?.markerPalette || 'default',
+        markerSize: state.prefs?.markerSize || 'md',
+        opacity: 1, selectedId: null,
         threshold, roi: tray.roi || null,
         viewScale: 1200 / Math.max(out.width, out.height),
         clear: false
@@ -3037,7 +3159,13 @@ async function shareCurrentPng() {
   const active = activeTray();
   if (!active || !active.sourceCanvas || !state.viewer) { toast('No active tray photo to share.', 'info'); return; }
   try {
-    const canvas = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, markerStyle: state.editor.overlayStyle || 'boxes', includeSelection: false });
+    const canvas = state.viewer.getAnnotatedCanvas({
+      showNumbers: state.editor.showNumbers,
+      markerStyle: state.editor.overlayStyle || 'boxes',
+      markerPalette: state.prefs?.markerPalette || 'default',
+      markerSize: state.prefs?.markerSize || 'md',
+      includeSelection: false
+    });
     const blob = await canvasToPngBlob(canvas);
     const filename = `${safeFilenamePart(state.editor.label || 'beanscanner')}-${localDateKey()}-${active.count}pills.png`;
     await shareOrDownloadBlob({ blob, filename, title: `BeanScanner.ca · ${active.count} pills`, downloadBlob });
@@ -3067,40 +3195,104 @@ async function canvasToJpegBytes(canvas, maxSide = 1280, quality = 0.82) {
   }
 }
 
+async function renderTrayAnnotatedJpeg(tray, { threshold, showNumbers = true, markerStyle = 'boxes', markerPalette = 'default', markerSize = 'md' }) {
+  if (!tray) return null;
+  let ownedCanvas = null;
+  let src = tray.sourceCanvas || null;
+  if (!src && tray.originalPhoto instanceof Blob) {
+    ownedCanvas = await blobToCanvas(tray.originalPhoto);
+    src = ownedCanvas;
+  }
+  if (!src) return null;
+  const out = document.createElement('canvas');
+  out.width = src.width;
+  out.height = src.height;
+  try {
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(src, 0, 0);
+    const raw = deserializeRawDetections(tray.rawDetections || [], { prefix: tray.id || 'det' });
+    const visibleAll = visibleDetections(raw, threshold, null);
+    const visible = tray.roi ? visibleDetections(raw, threshold, tray.roi) : visibleAll;
+    const includedIds = new Set(visible.map((d) => d.id));
+    const excludedDetections = tray.roi ? visibleAll.filter((d) => !includedIds.has(d.id)) : [];
+    if (visible.length || excludedDetections.length) {
+      drawOverlayToContext(ctx, {
+        width: out.width, height: out.height, detections: visible, excludedDetections,
+        showNumbers, markerStyle, markerPalette, markerSize,
+        opacity: 1, selectedId: null, threshold, roi: tray.roi || null,
+        viewScale: 1200 / Math.max(out.width, out.height),
+        clear: false
+      });
+    }
+    return await canvasToJpegBytes(out);
+  } finally {
+    releaseCanvas(out);
+    if (ownedCanvas) releaseCanvas(ownedCanvas);
+  }
+}
+
 async function exportCurrentPdf() {
   const active = activeTray();
   if (!active) { toast('No active tray to export.', 'info'); return; }
   try {
-    let jpeg = null;
-    if (active.sourceCanvas && state.viewer) {
-      const annotated = state.viewer.getAnnotatedCanvas({ showNumbers: state.editor.showNumbers, markerStyle: state.editor.overlayStyle || 'boxes', includeSelection: false });
-      try { jpeg = await canvasToJpegBytes(annotated); } finally { releaseCanvas(annotated); }
-    }
     const e = state.editor;
+    const markerStyle = e.overlayStyle || 'boxes';
+    const markerPalette = state.prefs?.markerPalette || 'default';
+    const markerSize = state.prefs?.markerSize || 'md';
+    const showNumbers = e.showNumbers;
+    const trayJpegs = [];
+    for (let i = 0; i < e.trays.length; i++) {
+      const t = e.trays[i];
+      if (t === active && active.sourceCanvas && state.viewer) {
+        const annotated = state.viewer.getAnnotatedCanvas({ showNumbers, markerStyle, markerPalette, markerSize, includeSelection: false });
+        try { trayJpegs.push(await canvasToJpegBytes(annotated)); } finally { releaseCanvas(annotated); }
+      } else {
+        trayJpegs.push(await renderTrayAnnotatedJpeg(t, { threshold: e.threshold, showNumbers, markerStyle, markerPalette, markerSize }));
+      }
+    }
     const total = editorTotalCount();
     const tabletTotal = editorTabletTotal();
+    const wholeTotal = e.trays.reduce((s, t) => s + (Number(t.wholeCount ?? t.count) || 0), 0);
+    const halfTotal = e.trays.reduce((s, t) => s + (Number(t.halfCount) || 0), 0);
+    const outlierTotal = e.trays.reduce((s, t) => s + (t.detections || []).filter((d) => d.outlier).length, 0);
     const target = Number(e.targetCount) > 0 ? Number(e.targetCount) : null;
     const delta = target ? (tabletTotal - target).toFixed(1) : null;
     const rows = [
       ['Medication', e.label.trim() || 'Unlabeled'],
       ['Date / Time', formatDateTime(e.timestamp || new Date().toISOString())],
       ['Piece Count', `${total} across ${e.trays.length} tray${e.trays.length === 1 ? '' : 's'}`],
-      ['Whole / Half', `${active.wholeCount ?? active.count} whole / ${active.halfCount || 0} half`],
+      ['Whole / Half', `${wholeTotal} whole / ${halfTotal} half`],
       ['Tablet Total', formatTabletNumber(tabletTotal)]
     ];
     if (target) rows.push(['Target / Delta', `${formatTabletNumber(target)} (${Number(delta) > 0 ? '+' : ''}${formatTabletNumber(delta)})`]);
+    if (outlierTotal > 0) rows.push(['Outliers', `${outlierTotal} flagged for inspection`]);
+    if (e.verifierInitials?.trim()) rows.push(['Verifier', e.verifierInitials.trim()]);
+    if (e.doubleCountVerified) rows.push(['Double-Count', e.secondVerifierInitials?.trim() ? `Verified (${e.secondVerifierInitials.trim()})` : 'Verified']);
     if (e.notes.trim()) rows.push(['Notes', e.notes.trim()]);
+    const extraPages = e.trays.slice(1).map((t, idx) => ({
+      title: `Tray ${idx + 2} of ${e.trays.length}`,
+      subtitle: `${e.label.trim() || 'Unlabeled scan'} · ${t.count} piece${t.count === 1 ? '' : 's'}`,
+      rows: [
+        ['Tray Piece Count', `${t.count} (${t.wholeCount ?? t.count} whole / ${t.halfCount || 0} half)`],
+        ['Tablet Total', formatTabletNumber(t.tabletTotal ?? t.count)]
+      ],
+      jpegBytes: trayJpegs[idx + 1]?.bytes || null,
+      jpegWidth: trayJpegs[idx + 1]?.width || 0,
+      jpegHeight: trayJpegs[idx + 1]?.height || 0
+    }));
     const blob = buildAuditPdfBlob({
       title: 'BeanScanner.ca Count Verification Sheet',
       subtitle: `${e.label.trim() || 'Unlabeled scan'} · Generated offline`,
       rows,
-      jpegBytes: jpeg?.bytes || null,
-      jpegWidth: jpeg?.width || 0,
-      jpegHeight: jpeg?.height || 0
+      jpegBytes: trayJpegs[0]?.bytes || null,
+      jpegWidth: trayJpegs[0]?.width || 0,
+      jpegHeight: trayJpegs[0]?.height || 0,
+      extraPages
     });
     const fn = `${safeFilenamePart(e.label || 'beanscanner')}-${localDateKey()}-${total}pills.pdf`;
     downloadBlob(blob, fn);
-    toast('Audit PDF exported.', 'success');
+    toast(extraPages.length ? `Audit PDF exported (${extraPages.length + 1} pages).` : 'Audit PDF exported.', 'success');
   } catch (err) {
     toast(`PDF export failed: ${err?.message || err}`, 'error');
   }
@@ -3109,38 +3301,23 @@ async function exportCurrentPdf() {
 async function exportScanPdf(scan) {
   if (!scan) return;
   try {
-    let jpeg = null;
-    const tray = scan.trays?.[0];
-    if (tray?.originalPhoto instanceof Blob) {
-      const canvas = await blobToCanvas(tray.originalPhoto);
-      const raw = deserializeRawDetections(tray.rawDetections || [], { prefix: tray.id || 'det' });
-      const threshold = clamp(Number(scan.confidenceThreshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
-      const visibleAll = visibleDetections(raw, threshold, null);
-      const visible = tray.roi ? visibleDetections(raw, threshold, tray.roi) : visibleAll;
-      const includedIds = new Set(visible.map((d) => d.id));
-      const excludedDetections = tray.roi ? visibleAll.filter((d) => !includedIds.has(d.id)) : [];
-      const out = document.createElement('canvas');
-      out.width = canvas.width;
-      out.height = canvas.height;
-      const ctx = out.getContext('2d');
-      ctx.drawImage(canvas, 0, 0);
-      if (visible.length || excludedDetections.length) {
-        const markerStyle = state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes';
-        drawOverlayToContext(ctx, {
-          width: out.width, height: out.height, detections: visible, excludedDetections,
-          showNumbers: markerStyle !== 'dots', markerStyle, opacity: 1, selectedId: null, threshold, roi: tray.roi || null,
-          viewScale: 1200 / Math.max(out.width, out.height),
-          clear: false
-        });
-      }
-      try { jpeg = await canvasToJpegBytes(out); } finally { releaseCanvas(out); releaseCanvas(canvas); }
+    const trays = scan.trays || [];
+    const threshold = clamp(Number(scan.confidenceThreshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
+    const markerStyle = state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes';
+    const markerPalette = state.prefs?.markerPalette || 'default';
+    const markerSize = state.prefs?.markerSize || 'md';
+    const showNumbers = markerStyle !== 'dots';
+    const trayJpegs = [];
+    for (const t of trays) {
+      trayJpegs.push(await renderTrayAnnotatedJpeg(t, { threshold, showNumbers, markerStyle, markerPalette, markerSize }));
     }
     const halfCount = Number(scan.halfCount) || 0;
     const tabletTotal = Number(scan.tabletTotal ?? scan.count) || 0;
+    const outlierTotal = Number(scan.outlierCount) || 0;
     const rows = [
       ['Medication', scan.label || 'Unlabeled'],
       ['Date / Time', formatDateTime(scan.timestamp)],
-      ['Piece Count', `${scan.count} across ${scan.trayCount || scan.trays?.length || 1} tray${(scan.trayCount || 1) === 1 ? '' : 's'}`],
+      ['Piece Count', `${scan.count} across ${scan.trayCount || trays.length || 1} tray${(scan.trayCount || trays.length || 1) === 1 ? '' : 's'}`],
       ['Whole / Half', `${scan.count - halfCount} whole / ${halfCount} half`],
       ['Tablet Total', formatTabletNumber(tabletTotal)]
     ];
@@ -3148,17 +3325,32 @@ async function exportScanPdf(scan) {
       const diff = Number((tabletTotal - scan.targetCount).toFixed(1));
       rows.push(['Target / Delta', `${formatTabletNumber(scan.targetCount)} (${diff > 0 ? '+' : ''}${formatTabletNumber(diff)})`]);
     }
+    if (outlierTotal > 0) rows.push(['Outliers', `${outlierTotal} flagged for inspection`]);
+    if (scan.verifierInitials) rows.push(['Verifier', scan.verifierInitials]);
+    if (scan.doubleCountVerified) rows.push(['Double-Count', scan.secondVerifierInitials ? `Verified (${scan.secondVerifierInitials})` : 'Verified']);
     if (scan.notes) rows.push(['Notes', scan.notes]);
+    const extraPages = trays.slice(1).map((t, idx) => ({
+      title: `Tray ${idx + 2} of ${trays.length}`,
+      subtitle: `${scan.label || 'Unlabeled scan'} · ${t.count ?? 0} piece${t.count === 1 ? '' : 's'}`,
+      rows: [
+        ['Tray Piece Count', `${t.count ?? 0} (${(t.count ?? 0) - (Number(t.halfCount) || 0)} whole / ${Number(t.halfCount) || 0} half)`],
+        ['Tablet Total', formatTabletNumber(t.tabletTotal ?? t.count ?? 0)]
+      ],
+      jpegBytes: trayJpegs[idx + 1]?.bytes || null,
+      jpegWidth: trayJpegs[idx + 1]?.width || 0,
+      jpegHeight: trayJpegs[idx + 1]?.height || 0
+    }));
     const blob = buildAuditPdfBlob({
       title: 'BeanScanner.ca Count Verification Sheet',
       subtitle: `${scan.label || 'Unlabeled scan'} · Generated offline`,
       rows,
-      jpegBytes: jpeg?.bytes || null,
-      jpegWidth: jpeg?.width || 0,
-      jpegHeight: jpeg?.height || 0
+      jpegBytes: trayJpegs[0]?.bytes || null,
+      jpegWidth: trayJpegs[0]?.width || 0,
+      jpegHeight: trayJpegs[0]?.height || 0,
+      extraPages
     });
     downloadBlob(blob, `${safeFilenamePart(scan.label || 'beanscanner')}-${localDateKey(scan.timestamp)}-${scan.count}pills.pdf`);
-    toast('Audit PDF exported.', 'success');
+    toast(extraPages.length ? `Audit PDF exported (${extraPages.length + 1} pages).` : 'Audit PDF exported.', 'success');
   } catch (err) {
     toast(`PDF export failed: ${err?.message || err}`, 'error', 5000);
   }
@@ -3338,7 +3530,7 @@ async function removePasskey() {
 
 function getViewCtx() {
   return {
-    state, db, panel, settingRow, selectInput, applyTheme,
+    state, db, panel, settingRow, selectInput, applyTheme, applyMarkerPalette, syncViewerOptions,
     showModal, confirmDialog, setBusy, toast, downloadBlob,
     refreshData, broadcastDataChanged, clearActiveSessionQueued,
     resetEditor, renderCurrentTab, renderScanView, switchTab,
@@ -3577,6 +3769,7 @@ async function enterApp() {
     initAutoLockListeners();
     initKeyboardShortcuts();
     state.prefs = await db.getPreferences();
+    applyMarkerPalette(state.prefs?.markerPalette || 'default');
     if (state.prefs?.overlayStyle === 'dots' && !state.editor.trays.length) {
       state.editor.overlayStyle = 'dots';
       state.editor.showNumbers = false;

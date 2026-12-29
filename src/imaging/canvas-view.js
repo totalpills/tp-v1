@@ -2,11 +2,54 @@ import { clamp, roundRectPath } from '../utils/format.js';
 import { el, icon } from '../utils/dom.js';
 import {
   CONFIDENCE_DEFAULT, median, detectionWidth, detectionHeight,
-  normalizeRoiRect, isHalfDetection, isUncertainDetection
+  normalizeRoiRect, isHalfDetection, isUncertainDetection, hitTest
 } from '../vision/detections.js';
 import { releaseCanvas } from '../vision/canvas-helper.js';
 
-function readOverlayColors() {
+export const OVERLAY_PALETTES = {
+  default: null,
+  colorblind: {
+    ai: '#0072B2',
+    manual: '#E69F00',
+    selected: '#56B4E9',
+    outlier: '#D55E00',
+    half: '#CC79A7',
+    uncertain: '#F0E442',
+    roi: '#56B4E9',
+    numberBg: 'rgba(15,17,23,0.92)',
+    numberText: '#ffffff',
+    fillAi: 'rgba(0,114,178,0.16)',
+    fillManual: 'rgba(230,159,0,0.18)',
+    fillSelected: 'rgba(86,180,233,0.24)',
+    fillHalf: 'rgba(204,121,167,0.20)'
+  },
+  'high-contrast': {
+    ai: '#00FF66',
+    manual: '#FFE600',
+    selected: '#00E5FF',
+    outlier: '#FF2A85',
+    half: '#D580FF',
+    uncertain: '#FF9900',
+    roi: '#00E5FF',
+    numberBg: 'rgba(0,0,0,0.96)',
+    numberText: '#ffffff',
+    fillAi: 'rgba(0,255,102,0.18)',
+    fillManual: 'rgba(255,230,0,0.20)',
+    fillSelected: 'rgba(0,229,255,0.26)',
+    fillHalf: 'rgba(213,128,255,0.22)'
+  }
+};
+
+export const MARKER_SIZE_SCALES = {
+  sm: 0.78,
+  md: 1.0,
+  lg: 1.32
+};
+
+export function readOverlayColors(palette = 'default') {
+  if (palette && OVERLAY_PALETTES[palette]) {
+    return { ...OVERLAY_PALETTES[palette] };
+  }
   let css = null;
   try { css = getComputedStyle(document.documentElement); } catch (_) { /* tests */ }
   const get = (name, fallback) => (css ? css.getPropertyValue(name).trim() || fallback : fallback);
@@ -74,16 +117,18 @@ export function drawOverlayToContext(ctx, opts = {}) {
   const {
     width, height, detections = [], excludedDetections = [], showNumbers = true, opacity = 1,
     selectedId = null, reviewId = null, threshold = CONFIDENCE_DEFAULT,
-    roi = null, viewScale = 1, clear = true, markerStyle = 'boxes'
+    roi = null, viewScale = 1, clear = true, markerStyle = 'boxes',
+    markerPalette = 'default', markerSize = 'md'
   } = opts;
   if (clear) ctx.clearRect(0, 0, width, height);
   if (opacity <= 0) return;
   if (!detections.length && !excludedDetections.length && !roi) return;
 
-  const colors = readOverlayColors();
+  const colors = readOverlayColors(markerPalette);
   const s = Math.max(0.0001, viewScale || 1);
   const clampedOpacity = clamp(opacity, 0, 1);
   const dotsOnly = markerStyle === 'dots';
+  const sizeScale = MARKER_SIZE_SCALES[markerSize] || 1.0;
 
   if (roi) {
     drawRoiMask(ctx, roi, width, height, s, colors);
@@ -93,11 +138,11 @@ export function drawOverlayToContext(ctx, opts = {}) {
   const allForScale = detections.length ? detections : excludedDetections;
   const mins = allForScale.map((d) => Math.min(detectionWidth(d), detectionHeight(d))).filter((v) => v > 0);
   const medMin = median(mins) || 40;
-  const screenFont = clamp(medMin * s * 0.32, 10, 20);
+  const screenFont = clamp(medMin * s * 0.32 * sizeScale, 9, 26);
   const fontSize = screenFont / s;
-  const badgeRadius = Math.min(fontSize * 0.72, medMin * 0.46);
-  const baseLine = clamp(medMin * s * 0.045, 1.6, 3.5) / s;
-  const dotRadius = Math.min(clamp(medMin * s * 0.14, 4.5, 9.5) / s, medMin * 0.34);
+  const badgeRadius = Math.min(fontSize * 0.72, medMin * 0.52);
+  const baseLine = clamp(medMin * s * 0.045 * Math.sqrt(sizeScale), 1.4, 4.8) / s;
+  const dotRadius = Math.min(clamp(medMin * s * 0.14 * sizeScale, 3.6, 14) / s, medMin * 0.42);
 
   ctx.save();
   ctx.globalAlpha = clampedOpacity;
@@ -287,12 +332,13 @@ const LOUPE_ZOOM = 2.4;
  * and an offset touch magnifying loupe for thumb-free mobile editing.
  */
 export class DualCanvasViewer {
-  constructor({ container, onTap = null, onZoomChange = null, onRoiChange = null, showZoomControls = true } = {}) {
+  constructor({ container, onTap = null, onZoomChange = null, onRoiChange = null, onMoveDetection = null, showZoomControls = true } = {}) {
     if (!container) throw new Error('DualCanvasViewer requires a container element');
     this.container = container;
     this.onTap = onTap;
     this.onZoomChange = onZoomChange;
     this.onRoiChange = onRoiChange;
+    this.onMoveDetection = onMoveDetection;
     this.hasImage = false;
     this.imageWidth = 0;
     this.imageHeight = 0;
@@ -303,6 +349,8 @@ export class DualCanvasViewer {
       showOverlay: true,
       showNumbers: true,
       markerStyle: 'boxes',
+      markerPalette: 'default',
+      markerSize: 'md',
       opacity: 1,
       selectedId: null,
       reviewId: null,
@@ -314,6 +362,7 @@ export class DualCanvasViewer {
     this.gestureHadMulti = false;
     this._draftRoi = null;
     this._roiStart = null;
+    this._dragDet = null;
     this.stage = el('div', { class: 'viewer-stage' });
     this.photoCanvas = el('canvas', { class: 'photo-canvas', 'aria-label': 'Photo canvas' });
     this.overlayCanvas = el('canvas', { class: 'overlay-canvas', 'aria-hidden': 'true' });
@@ -412,6 +461,7 @@ export class DualCanvasViewer {
     this.imageHeight = 0;
     this._draftRoi = null;
     this._roiStart = null;
+    this._dragDet = null;
     this._hideLoupe();
     if (this.minimapCanvas) this.minimapCanvas.hidden = true;
     releaseCanvas(this.photoCanvas);
@@ -436,15 +486,26 @@ export class DualCanvasViewer {
     if (!this.hasImage) return;
     const ctx = this.overlayCanvas.getContext('2d');
     if (!ctx) return;
+    let detections = this.options.showOverlay ? this.options.detections : [];
+    let selectedId = this.options.selectedId;
+    if (this._dragDet && this._dragDet.active && detections.length) {
+      const { id, dx, dy } = this._dragDet;
+      detections = detections.map((d) => (d.id === id
+        ? { ...d, x1: d.x1 + dx, y1: d.y1 + dy, x2: d.x2 + dx, y2: d.y2 + dy }
+        : d));
+      selectedId = id;
+    }
     drawOverlayToContext(ctx, {
       width: this.imageWidth,
       height: this.imageHeight,
-      detections: this.options.showOverlay ? this.options.detections : [],
+      detections,
       excludedDetections: this.options.showOverlay ? this.options.excludedDetections : [],
       showNumbers: this.options.showNumbers,
       markerStyle: this.options.markerStyle,
+      markerPalette: this.options.markerPalette,
+      markerSize: this.options.markerSize,
       opacity: this.options.opacity,
-      selectedId: this.options.selectedId,
+      selectedId,
       reviewId: this.options.reviewId,
       threshold: this.options.threshold,
       roi: this._draftRoi || this.options.roi,
@@ -480,7 +541,7 @@ export class DualCanvasViewer {
     ctx.drawImage(this.photoCanvas, ox, oy, dw, dh);
 
     if (this.options.showOverlay && detCount > 0) {
-      ctx.fillStyle = 'rgba(34, 197, 94, 0.85)';
+      ctx.fillStyle = readOverlayColors(this.options.markerPalette).ai;
       for (const d of this.options.detections) {
         const cx = ox + ((d.x1 + d.x2) / 2) * scale;
         const cy = oy + ((d.y1 + d.y2) / 2) * scale;
@@ -678,6 +739,7 @@ export class DualCanvasViewer {
       this.gestureHadMulti = true;
       this._roiStart = null;
       this._draftRoi = null;
+      this._dragDet = null;
       this._hideLoupe();
       this._pinch = this._pinchState();
     } else if (this.pointers.size === 1) {
@@ -691,8 +753,19 @@ export class DualCanvasViewer {
         };
         this._draftRoi = null;
         this._updateLoupe(e.clientX, e.clientY);
-      } else if (e.pointerType === 'touch') {
-        this._updateLoupe(e.clientX, e.clientY);
+      } else {
+        if (this.options.mode === 'adjust' && this.options.showOverlay && typeof this.onMoveDetection === 'function') {
+          const pt = this.screenToImage(e.clientX, e.clientY);
+          const hit = hitTest(this.options.detections || [], pt.x, pt.y);
+          this._dragDet = hit
+            ? { id: hit.id, startImgX: pt.x, startImgY: pt.y, orig: hit, active: false, dx: 0, dy: 0 }
+            : null;
+        } else {
+          this._dragDet = null;
+        }
+        if (e.pointerType === 'touch') {
+          this._updateLoupe(e.clientX, e.clientY);
+        }
       }
     }
     e.preventDefault();
@@ -732,6 +805,23 @@ export class DualCanvasViewer {
         this._updateLoupe(e.clientX, e.clientY);
         e.preventDefault();
         return;
+      }
+      if (this._dragDet && !this.gestureHadMulti) {
+        const dragScreenDist = Math.hypot(p.x - p.startX, p.y - p.startY);
+        if (!this._dragDet.active && dragScreenDist > 8) {
+          this._dragDet.active = true;
+          p.moved = true;
+        }
+        if (this._dragDet.active) {
+          const pt = this.screenToImage(e.clientX, e.clientY);
+          const { orig, startImgX, startImgY } = this._dragDet;
+          this._dragDet.dx = clamp(pt.x - startImgX, -orig.x1, this.imageWidth - orig.x2);
+          this._dragDet.dy = clamp(pt.y - startImgY, -orig.y1, this.imageHeight - orig.y2);
+          this._redraw();
+          this._updateLoupe(e.clientX, e.clientY);
+          e.preventDefault();
+          return;
+        }
       }
       const dx = p.x - p.lastX;
       const dy = p.y - p.lastY;
@@ -788,6 +878,20 @@ export class DualCanvasViewer {
         }
         return;
       }
+      if (this._dragDet && this._dragDet.active && !this.gestureHadMulti && e.type === 'pointerup') {
+        const moved = { id: this._dragDet.id, dx: this._dragDet.dx, dy: this._dragDet.dy };
+        this._dragDet = null;
+        this._roiStart = null;
+        this._draftRoi = null;
+        this.gestureHadMulti = false;
+        this._pinch = null;
+        this._redraw();
+        if (typeof this.onMoveDetection === 'function') {
+          this.onMoveDetection(moved);
+        }
+        return;
+      }
+      this._dragDet = null;
       this._roiStart = null;
       this._draftRoi = null;
       const wasTap = !p.moved && !this.gestureHadMulti && (e.type === 'pointerup');
@@ -803,6 +907,7 @@ export class DualCanvasViewer {
       this._pinch = null;
       this._roiStart = null;
       this._draftRoi = null;
+      this._dragDet = null;
       this._hideLoupe();
       const only = [...this.pointers.values()][0];
       only.lastX = only.x;
@@ -820,7 +925,13 @@ export class DualCanvasViewer {
   }
 
   /** Native-resolution composite of photo + overlay for PNG export. */
-  getAnnotatedCanvas({ showNumbers = true, includeSelection = false, markerStyle = this.options.markerStyle } = {}) {
+  getAnnotatedCanvas({
+    showNumbers = true,
+    includeSelection = false,
+    markerStyle = this.options.markerStyle,
+    markerPalette = this.options.markerPalette,
+    markerSize = this.options.markerSize
+  } = {}) {
     if (!this.hasImage) return null;
     const c = document.createElement('canvas');
     c.width = this.imageWidth;
@@ -835,6 +946,8 @@ export class DualCanvasViewer {
       excludedDetections: this.options.excludedDetections,
       showNumbers,
       markerStyle,
+      markerPalette,
+      markerSize,
       opacity: 1,
       selectedId: includeSelection ? this.options.selectedId : null,
       reviewId: null,

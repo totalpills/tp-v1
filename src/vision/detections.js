@@ -194,6 +194,29 @@ export function removeDetection(raw, id) {
   return raw.map((d) => (d.id === id ? { ...d, removed: true } : d));
 }
 
+/** Shift a detection by (dx, dy) in native image coordinates, clamped inside image bounds. */
+export function moveDetection(raw, id, dx, dy, imageW, imageH) {
+  const shiftX = Number(dx) || 0;
+  const shiftY = Number(dy) || 0;
+  const maxW = Math.max(1, Number(imageW) || 1);
+  const maxH = Math.max(1, Number(imageH) || 1);
+  return raw.map((d) => {
+    if (d.id !== id) return d;
+    const w = Math.max(1, d.x2 - d.x1);
+    const h = Math.max(1, d.y2 - d.y1);
+    const nx1 = clamp(d.x1 + shiftX, 0, Math.max(0, maxW - w));
+    const ny1 = clamp(d.y1 + shiftY, 0, Math.max(0, maxH - h));
+    return {
+      ...d,
+      x1: nx1,
+      y1: ny1,
+      x2: nx1 + w,
+      y2: ny1 + h,
+      reviewed: true
+    };
+  });
+}
+
 export function defaultBoxSize(visible, imageW, imageH) {
   if (visible.length >= 3) {
     const w = median(visible.map(detectionWidth));
