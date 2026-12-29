@@ -19,6 +19,8 @@
   --color-surface-hover: #1c2230;
   --color-surface-elevated: #1c2230;
   --color-surface-inset: #12151d;
+  --color-panel-head: #222a3a;
+  --color-panel-head-hover: #283246;
   --color-checker-1: #12151d;
   --color-checker-2: #0c0e14;
 
@@ -161,6 +163,8 @@
   --color-surface-hover: #f8fafc;
   --color-surface-elevated: #ffffff;
   --color-surface-inset: #eef2f7;
+  --color-panel-head: #e8eef7;
+  --color-panel-head-hover: #dde6f2;
   --color-checker-1: #eef2f7;
   --color-checker-2: #e2e8f0;
 

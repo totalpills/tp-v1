@@ -96,15 +96,24 @@ export function buildTargetCountPanel({ targetCount = null, onTargetChange }) {
     hidden: true
   });
 
-  const panel = el('div', { class: 'panel target-panel', id: 'target-count-panel' },
-    el('div', { class: 'panel-head target-panel-head' },
+  const targetPreview = el('span', {
+    class: 'details-value-preview',
+    id: 'target-preview',
+    text: targetCount > 0 ? `Target ${formatTabletNumber(targetCount)}` : 'Off'
+  });
+
+  const panel = el('details', { class: 'panel details-panel target-panel', id: 'target-count-panel' },
+    el('summary', { class: 'details-summary target-panel-head' },
       el('div', { class: 'target-title-row' },
-        icon('target', 17),
-        el('h3', { class: 'panel-title', text: 'Target count' })
+        icon('target', 16),
+        el('span', { class: 'panel-title', text: 'Target count' })
       ),
-      deltaBadge
+      el('span', { class: 'details-summary-right' },
+        deltaBadge,
+        targetPreview
+      )
     ),
-    el('div', { class: 'panel-body target-panel-body' },
+    el('div', { class: 'panel-body details-body target-panel-body' },
       el('div', { class: 'target-input-row' }, input, chips)
     )
   );
@@ -117,7 +126,11 @@ export function updateTargetCountDom({ panel, currentTotal, targetCount, prevExa
   const deltaBadge = panel.querySelector('#target-delta-badge');
   const input = panel.querySelector('#target-count-input');
   const clearBtn = panel.querySelector('#target-clear-btn');
+  const preview = panel.querySelector('#target-preview');
   const normalizedTarget = Number(targetCount) > 0 ? Number(Number(targetCount).toFixed(1)) : null;
+  if (preview) {
+    preview.textContent = normalizedTarget ? `Target ${formatTabletNumber(normalizedTarget)}` : 'Off';
+  }
 
   if (input && document.activeElement !== input) {
     const nextVal = normalizedTarget ? formatTabletNumber(normalizedTarget) : '';
@@ -153,26 +166,70 @@ export function updateTargetCountDom({ panel, currentTotal, targetCount, prevExa
 }
 
 export function buildUncertainReviewBar({
-  uncertain = [], currentId = null, onFocus, onConfirm, onRemove, onConfirmAll
+  uncertain = [], outliers = [], currentId = null, onFocus, onConfirm, onRemove, onConfirmAll
 }) {
-  if (!uncertain.length) return null;
-  const active = uncertain.find((d) => d.id === currentId) || uncertain[0];
+  const byId = new Map();
+  for (const det of outliers || []) {
+    if (!det || !det.id) continue;
+    byId.set(det.id, { det, isOutlier: true, isUncertain: false });
+  }
+  for (const det of uncertain || []) {
+    if (!det || !det.id) continue;
+    const existing = byId.get(det.id);
+    if (existing) existing.isUncertain = true;
+    else byId.set(det.id, { det, isOutlier: false, isUncertain: true });
+  }
+
+  const queue = [...byId.values()];
+  if (!queue.length) return null;
+
+  const activeItem = queue.find((item) => item.det.id === currentId) || queue[0];
+  const active = activeItem.det;
   const pct = Math.round((Number(active.score) || 0) * 100);
-  const countText = uncertain.length === 1
-    ? `1 uncertain detection (#${active.number} · ${pct}%)`
-    : `${uncertain.length} uncertain detections – reviewing #${active.number} (${pct}%)`;
+  const outlierCount = queue.filter((item) => item.isOutlier).length;
+  const uncertainCount = queue.filter((item) => item.isUncertain).length;
+
+  let heading = 'Review uncertain detections. ';
+  if (outlierCount > 0 && uncertainCount > 0) {
+    heading = 'Review flagged pills. ';
+  } else if (outlierCount > 0) {
+    heading = outlierCount === 1 ? 'Review possible mismatch. ' : 'Review possible mismatches. ';
+  }
+
+  let activeTag = `#${active.number} · ${pct}%`;
+  if (activeItem.isOutlier && activeItem.isUncertain) {
+    activeTag = `#${active.number} · mismatch · ${pct}%`;
+  } else if (activeItem.isOutlier) {
+    activeTag = `#${active.number} · size/color outlier`;
+  }
+
+  let countText = '';
+  if (queue.length === 1) {
+    if (outlierCount > 0 && uncertainCount > 0) {
+      countText = `1 flagged (${activeTag})`;
+    } else if (outlierCount > 0) {
+      countText = `1 possible mismatch (${activeTag})`;
+    } else {
+      countText = `1 uncertain detection (${activeTag})`;
+    }
+  } else {
+    const parts = [];
+    if (outlierCount > 0) parts.push(`${outlierCount} mismatch${outlierCount === 1 ? '' : 'es'}`);
+    if (uncertainCount > 0) parts.push(`${uncertainCount} uncertain`);
+    countText = `${parts.join(' · ')} – reviewing ${activeTag}`;
+  }
 
   return el('div', { class: 'banner banner-warning uncertain-review-bar', id: 'uncertain-review-bar', role: 'status' },
     icon('warn', 18),
     el('div', { class: 'banner-copy' },
-      el('strong', { text: 'Review uncertain boxes. ' }),
+      el('strong', { text: heading }),
       el('span', { text: countText })
     ),
     el('div', { class: 'banner-actions uncertain-actions' },
       el('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-uncertain-focus', text: 'Focus', on: { click: () => onFocus?.(active) } }),
       el('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'btn-uncertain-confirm', text: 'Confirm', on: { click: () => onConfirm?.(active) } }),
       el('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-uncertain-remove', text: 'Remove', on: { click: () => onRemove?.(active) } }),
-      uncertain.length > 1
+      queue.length > 1
         ? el('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: 'btn-uncertain-confirm-all', text: 'Confirm all', on: { click: () => onConfirmAll?.() } })
         : null
     )

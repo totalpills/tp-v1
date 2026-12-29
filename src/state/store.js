@@ -21,8 +21,8 @@ export function newEditor() {
     secondVerifierInitials: '',
     threshold: CONFIDENCE_DEFAULT,
     showOverlay: true,
-    showNumbers: true,
-    overlayStyle: 'boxes',
+    showNumbers: false,
+    overlayStyle: 'dots',
     opacity: 1,
     mode: 'adjust',
     selectedDetectionId: null,
@@ -52,7 +52,9 @@ export function createAppState(emptyStatsFn) {
     prefs: {
       retentionDays: 0,
       autoLockMinutes: 0,
-      overlayStyle: 'boxes',
+      overlayStyle: 'dots',
+      dotSizeScale: 1,
+      dotColor: '',
       markerPalette: 'default',
       markerSize: 'md',
       preferredCameraId: '',
@@ -104,7 +106,10 @@ export function resetEditorState(state, { releaseCanvas, revokeEditorThumbUrls, 
   }
   if (revokeEditorThumbUrls) revokeEditorThumbUrls();
   const nextEditor = newEditor();
-  if (state.prefs?.overlayStyle === 'dots') {
+  if (state.prefs?.overlayStyle === 'boxes') {
+    nextEditor.overlayStyle = 'boxes';
+    nextEditor.showNumbers = true;
+  } else {
     nextEditor.overlayStyle = 'dots';
     nextEditor.showNumbers = false;
   }

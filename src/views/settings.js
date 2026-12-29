@@ -1,7 +1,9 @@
-import { el, icon, iconButton, clear, mount } from '../utils/dom.js';
+import { el, icon, iconButton, clear, mount, createSwitchControl, syncSwitchControl } from '../utils/dom.js';
 import { formatBytes, localDateKey } from '../utils/format.js';
 import { DOSE_UNITS, formatDrugLabel } from '../utils/drug-catalog.js';
 import { APP_VERSION_LABEL } from '../utils/version.js';
+import { createBarcodeScannerController } from '../ui/barcode-modal.js';
+import { matchBarcodeOffline } from '../vision/barcode.js';
 
 function capitalizeWord(s) {
   const text = String(s || '').trim();
@@ -113,8 +115,7 @@ export function renderModelPanelBody(ctx) {
         el('div', { class: 'model-name-row' },
           el('strong', { text: 'Custom medications' }),
           el('span', { class: 'pill-badge badge-muted', text: `${(state.customDrugs || []).length} saved` })
-        ),
-        el('p', { class: 'model-detail', text: 'Custom drug names, doses and units added to your autofill dropdown.' })
+        )
       ),
       el('div', { class: 'button-row wrap' },
         el('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-manage-custom-drugs', on: { click: () => openManageCustomDrugsModal(ctx) } }, el('span', { text: 'Manage custom drugs' }))
@@ -122,43 +123,38 @@ export function renderModelPanelBody(ctx) {
     ),
     settingRow(
       'High-resolution cluster zoom',
-      el('button', {
-        type: 'button',
+      createSwitchControl({
         id: 'btn-toggle-highres-zoom',
-        class: `toggle-btn ${(state.prefs?.highResZoom !== false) ? 'is-active' : ''}`.trim(),
-        'aria-pressed': String(state.prefs?.highResZoom !== false),
-        on: {
-          click: async () => {
-            const next = !(state.prefs?.highResZoom !== false);
-            state.prefs = await db.savePreferences({ highResZoom: next });
-            state.detector?.setOptions?.({ highResZoom: next });
-            updateSettingsModelPanel?.();
-            toast(next ? 'High-resolution cluster zoom enabled.' : 'High-resolution cluster zoom disabled.', 'info');
-          }
+        checked: state.prefs?.highResZoom !== false,
+        className: 'switch-control-inline',
+        ariaLabel: 'High-resolution cluster zoom',
+        onChange: async (next, btn) => {
+          syncSwitchControl(btn, next);
+          state.prefs = await db.savePreferences({ highResZoom: next });
+          state.detector?.setOptions?.({ highResZoom: next });
+          updateSettingsModelPanel?.();
+          toast(next ? 'High-resolution cluster zoom enabled.' : 'High-resolution cluster zoom disabled.', 'info');
         }
-      }, el('span', { text: state.prefs?.highResZoom !== false ? 'On' : 'Off' })),
+      }),
       'Automatically re-scans compact or multi-pile clusters at native photo resolution using the same single model.'
     ),
     settingRow(
       'High-density 2×2 tiling (100–500+ pills)',
-      el('button', {
-        type: 'button',
+      createSwitchControl({
         id: 'btn-toggle-tiling',
-        class: `toggle-btn ${(state.prefs?.highDensityTiling !== false) ? 'is-active' : ''}`.trim(),
-        'aria-pressed': String(state.prefs?.highDensityTiling !== false),
-        on: {
-          click: async () => {
-            const next = !(state.prefs?.highDensityTiling !== false);
-            state.prefs = await db.savePreferences({ highDensityTiling: next });
-            state.detector?.setOptions?.({ highDensityTiling: next });
-            updateSettingsModelPanel?.();
-            toast(next ? 'High-density 2×2 tiling enabled.' : 'High-density 2×2 tiling disabled.', 'info');
-          }
+        checked: state.prefs?.highDensityTiling !== false,
+        className: 'switch-control-inline',
+        ariaLabel: 'High-density 2×2 tiling',
+        onChange: async (next, btn) => {
+          syncSwitchControl(btn, next);
+          state.prefs = await db.savePreferences({ highDensityTiling: next });
+          state.detector?.setOptions?.({ highDensityTiling: next });
+          updateSettingsModelPanel?.();
+          toast(next ? 'High-density 2×2 tiling enabled.' : 'High-density 2×2 tiling disabled.', 'info');
         }
-      }, el('span', { text: state.prefs?.highDensityTiling !== false ? 'On' : 'Off' })),
+      }),
       'Automatically runs overlapping 2×2 tile passes with seam merging when 60+ or very small pills fill the tray.'
-    ),
-    el('p', { class: 'field-help', text: 'Models are bundled locally and checked against model-manifest.json (SHA-256) before initialization. Execution provider fallback order: WebGPU → WebGL → WASM.' })
+    )
   );
 }
 
@@ -201,7 +197,7 @@ export async function openManageMyPillsModal(ctx) {
 }
 
 export async function openManageCustomDrugsModal(ctx) {
-  const { db, state, refreshData, broadcastDataChanged, updateSettingsModelPanel, showModal, toast } = ctx;
+  const { db, state, refreshData, broadcastDataChanged, updateSettingsModelPanel, showModal, toast, canUseLiveCamera, loadPhotoFile, onSaveCameraPrefs } = ctx;
   let editingId = null;
 
   const nameInp = el('input', { type: 'text', id: 'cdrug-name', class: 'input', maxlength: '160', placeholder: 'e.g., Dexedrine Spansule' });
@@ -212,6 +208,33 @@ export async function openManageCustomDrugsModal(ctx) {
   );
   const imprintInp = el('input', { type: 'text', id: 'cdrug-imprint', class: 'input', maxlength: '120', placeholder: 'Optional imprint (e.g., SB 3514)' });
   const barcodeInp = el('input', { type: 'text', id: 'cdrug-barcode', class: 'input', maxlength: '80', placeholder: 'Optional bottle barcode / NDC / DIN' });
+  const scanner = createBarcodeScannerController({
+    canUseLiveCamera,
+    loadPhotoFile,
+    preferredCameraId: state.prefs?.preferredCameraId || '',
+    onSaveCameraPrefs,
+    toast,
+    idPrefix: 'cdrug-barcode',
+    onDetected: ({ rawValue, format }) => {
+      barcodeInp.value = rawValue;
+      if (!nameInp.value.trim()) {
+        const match = matchBarcodeOffline(rawValue, {
+          references: state.references || [],
+          customDrugs: []
+        });
+        if (match) {
+          nameInp.value = match.name || match.label || '';
+          doseInp.value = match.doseValue || '';
+          if (match.doseUnit) unitSel.value = match.doseUnit;
+          if (match.brandName) brandInp.value = match.brandName;
+          if (match.imprint) imprintInp.value = match.imprint;
+          toast?.(`Matched ${match.label || match.name} (${format}).`, 'success', 2800);
+          return;
+        }
+      }
+      toast?.(`Barcode detected (${format}): ${rawValue}`, 'success', 2500);
+    }
+  });
   const errEl = el('p', { class: 'form-error', role: 'alert', hidden: true });
   const saveBtn = el('button', { type: 'submit', class: 'btn btn-primary btn-sm', id: 'cdrug-save-btn', text: 'Add custom drug' });
   const cancelEditBtn = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', hidden: true, text: 'Cancel edit', on: { click: () => resetForm() } });
@@ -316,7 +339,31 @@ export async function openManageCustomDrugsModal(ctx) {
       el('label', { class: 'field', for: 'cdrug-brand' }, el('span', { class: 'field-label', text: 'Brand / alias (optional)' }), brandInp),
       el('label', { class: 'field', for: 'cdrug-imprint' }, el('span', { class: 'field-label', text: 'Imprint (optional)' }), imprintInp)
     ),
-    el('label', { class: 'field', for: 'cdrug-barcode' }, el('span', { class: 'field-label', text: 'Bottle barcode / NDC / DIN (optional)' }), barcodeInp),
+    el('label', { class: 'field', for: 'cdrug-barcode' },
+      el('span', { class: 'field-label', text: 'Bottle barcode / NDC / DIN (optional)' }),
+      el('div', { class: 'input-with-btn' },
+        barcodeInp,
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          id: 'cdrug-barcode-camera-btn',
+          title: 'Scan barcode with camera',
+          'aria-label': 'Scan barcode with camera',
+          on: { click: () => { if (scanner.isRunning()) scanner.stopCamera(); else scanner.startCamera(); } }
+        }, icon('camera', 16)),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          id: 'cdrug-barcode-photo-btn',
+          title: 'Import barcode photo',
+          'aria-label': 'Import barcode photo',
+          on: { click: () => scanner.pickPhoto() }
+        }, icon('upload', 16))
+      )
+    ),
+    scanner.deviceRowEl,
+    scanner.cameraWrap,
+    scanner.photoInput,
     errEl,
     el('div', { class: 'button-row' }, saveBtn, cancelEditBtn)
   );
@@ -324,10 +371,14 @@ export async function openManageCustomDrugsModal(ctx) {
   renderList(await db.getCustomDrugs());
 
   const body = el('div', { class: 'form-stack' }, form, el('hr', { class: 'modal-divider' }), listWrap);
-  await showModal({
-    title: 'Manage custom medications', size: 'md', body,
-    actions: [{ label: 'Done', value: null, class: 'btn-primary' }]
-  });
+  try {
+    await showModal({
+      title: 'Manage custom medications', size: 'md', body,
+      actions: [{ label: 'Done', value: null, class: 'btn-primary' }]
+    });
+  } finally {
+    scanner.destroy();
+  }
 }
 
 export function renderOfflinePanelBody(ctx) {
@@ -337,7 +388,7 @@ export function renderOfflinePanelBody(ctx) {
     ? `${pwa.cache.cached} / ${pwa.cache.total} files cached${pwa.cache.complete ? ' – offline ready' : ''}`
     : (pwa.production ? 'Checking cache…' : 'Available in production build');
   const nodes = [
-    settingRow('Connection', el('span', { class: `pill-badge ${pwa.online ? 'badge-success' : 'badge-warning'}`.trim(), text: pwa.online ? 'Online' : 'Offline' }), pwa.online ? 'A connection is available; BeanScanner.ca still runs inference locally.' : 'No connection – the cached app shell and models keep working.'),
+    settingRow('Connection', el('span', { class: `pill-badge ${pwa.online ? 'badge-success' : 'badge-warning'}`.trim(), text: pwa.online ? 'Online' : 'Offline' })),
     settingRow('Service worker', el('span', { class: `pill-badge ${pwa.registered ? 'badge-success' : 'badge-muted'}`.trim(), text: pwa.registered ? (pwa.active ? 'Active' : 'Registered') : (pwa.production ? 'Not registered' : 'Production only') }),
       pwa.error ? `Registration error: ${pwa.error}` : (!pwa.production ? 'The service worker registers in the built app (npm run build && npm run preview or any HTTPS host).' : 'Precaches the app shell, ONNX Runtime WASM, models, reference catalog and icons.')),
     settingRow('Offline cache', el('span', { class: `pill-badge ${pwa.cache.complete ? 'badge-success' : pwa.checkingCache ? 'badge-muted' : 'badge-warning'}`.trim(), text: pwa.checkingCache ? 'Checking…' : pwa.cache.complete ? 'Offline ready' : cacheText }), pwa.cache.version ? `Cache version: ${pwa.cache.version}` : 'Install the app once online to download all files into Cache Storage.'),
@@ -346,8 +397,7 @@ export function renderOfflinePanelBody(ctx) {
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-verify-cache', disabled: !pwa.registered || pwa.checkingCache, on: { click: async () => { if (!state.pwa) return; await state.pwa.checkCache({ precacheIfNeeded: false }); toast(state.pwaState?.cache?.complete ? 'All app files are cached for offline use.' : 'Cache is incomplete – reconnect and try “Cache offline files”.', state.pwaState?.cache?.complete ? 'success' : 'warning'); } } }, icon('cloudCheck', 17), el('span', { text: 'Verify offline cache' })),
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-cache-all', disabled: !pwa.registered || pwa.checkingCache, on: { click: async () => { if (!state.pwa) return; setBusy('Caching app, models and references for offline use…'); try { const res = await state.pwa.checkCache({ precacheIfNeeded: true }); toast(res.complete ? 'Offline files are cached and ready.' : `Cached ${res.cached}/${res.total} files – reconnect and retry if incomplete.`, res.complete ? 'success' : 'warning'); } finally { setBusy(null); } } } }, icon('download', 17), el('span', { text: 'Cache offline files' })),
       el('button', { type: 'button', class: 'btn btn-primary', id: 'btn-install-app', disabled: !pwa.installAvailable || Boolean(pwa.installed), on: { click: async () => { const ok = await state.pwa?.promptInstall(); if (ok) toast('BeanScanner.ca installed.', 'success'); } } }, icon('download', 17), el('span', { text: pwa.installed ? 'App installed' : (pwa.installAvailable ? 'Install app' : 'Install from browser menu') }))
-    ),
-    el('p', { class: 'field-help', text: 'Offline service workers require HTTPS. On iPhone/iPad use Share → Add to Home Screen; on Android/Chrome use the browser menu → Install app.' })
+    )
   ];
   if (pwa.updateReady) {
     nodes.push(el('div', { class: 'notice notice-info update-ready-notice' },
@@ -376,8 +426,7 @@ export function renderStoragePanelBody(ctx) {
       'Cleanup removes only original photo blobs and crop images. Counts, bounding boxes, thumbnails, labels and all stats stay intact.'),
     el('div', { class: 'button-row wrap' },
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-cleanup-photos', disabled: days <= 0, on: { click: () => applyRetentionIfNeeded(true) } }, icon('trash', 17), el('span', { text: days > 0 ? `Clean up photos older than ${days} days${state.eligibleRetention ? ` (${state.eligibleRetention})` : ''}` : 'Select a retention period first' }))
-    ),
-    el('p', { class: 'field-help', text: 'Storage writes are guarded: if the disk is full or IndexedDB fails, BeanScanner.ca keeps your in-memory count, shows a clear error, and tries to preserve an active-session recovery copy.' })
+    )
   );
 }
 
@@ -525,11 +574,11 @@ export function buildSettingsView(ctx) {
 
   const curPalette = state.prefs?.markerPalette || 'default';
   const curSize = state.prefs?.markerSize || 'md';
-  section.appendChild(panel('Appearance', 'Dark default · light option',
+  section.appendChild(panel('Appearance', { id: 'settings-appearance', subtitle: 'Dark default · light option' },
     settingRow('Theme', el('div', { class: 'segmented-control small', role: 'group', 'aria-label': 'Theme' },
       el('button', { type: 'button', class: `seg-btn ${state.theme === 'dark' ? 'active' : ''}`.trim(), 'aria-pressed': String(state.theme === 'dark'), on: { click: () => applyTheme('dark') } }, icon('moon', 15), el('span', { text: 'Dark' })),
       el('button', { type: 'button', class: `seg-btn ${state.theme === 'light' ? 'active' : ''}`.trim(), 'aria-pressed': String(state.theme === 'light'), on: { click: () => applyTheme('light') } }, icon('sun', 15), el('span', { text: 'Light' }))
-    ), 'Dark matte surfaces from bb-v2 / Cross-Canvas; light palette from TagVouch.'),
+    )),
     settingRow('Overlay palette', el('div', { class: 'segmented-control small', id: 'pref-marker-palette', role: 'group', 'aria-label': 'Overlay palette' },
       ...[
         { id: 'default', label: 'Default' },
@@ -572,22 +621,34 @@ export function buildSettingsView(ctx) {
   ));
 
   const modelBody = el('div', { id: 'model-panel-body' });
-  section.appendChild(panel('On-device models', 'SHA-256 verified before use', modelBody));
+  section.appendChild(panel('On-device models', {
+    id: 'settings-models',
+    subtitle: 'SHA-256 verified'
+  }, modelBody));
   mount(modelBody, renderModelPanelBody(ctx));
 
   const offlineBody = el('div', { id: 'offline-panel-body' });
-  section.appendChild(panel('Offline & installation', 'Service worker cache', offlineBody));
+  section.appendChild(panel('Offline & installation', {
+    id: 'settings-offline',
+    subtitle: 'Service worker cache'
+  }, offlineBody));
   mount(offlineBody, renderOfflinePanelBody(ctx));
 
   const storageBody = el('div', { id: 'storage-panel-body' });
-  section.appendChild(panel('Storage & retention', 'Local device only', storageBody));
+  section.appendChild(panel('Storage & retention', {
+    id: 'settings-storage',
+    subtitle: 'Local device only'
+  }, storageBody));
   mount(storageBody, renderStoragePanelBody(ctx));
 
   const importInput = el('input', {
     type: 'file', id: 'import-backup-input', class: 'visually-hidden', accept: '.json,application/json', tabindex: '-1', 'aria-hidden': 'true',
     on: { change: (ev) => onImportFileChange(ev, ctx) }
   });
-  section.appendChild(panel('Backup & export', 'Metadata JSON, CSV & PDF reports',
+  section.appendChild(panel('Backup & export', {
+    id: 'settings-backup',
+    subtitle: 'JSON, CSV & PDF reports'
+  },
     el('div', { class: 'button-row wrap' },
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-export-backup', on: { click: () => exportBackupJson(ctx) } }, icon('download', 17), el('span', { text: 'Export backup JSON' })),
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-import-backup', on: { click: () => importInput.click() } }, icon('upload', 17), el('span', { text: 'Import backup JSON' })),
@@ -599,8 +660,7 @@ export function buildSettingsView(ctx) {
         on: { click: () => { const scan = state.scans.find((s) => s.trays?.[0]?.originalPhoto instanceof Blob); if (scan) exportScanPng(scan); } }
       }, icon('image', 17), el('span', { text: 'Export latest annotated PNG' })),
       importInput
-    ),
-    el('p', { class: 'field-help', text: 'Backups include scan metadata (boxes, counts, labels, notes, stats) but not photos. CSV and PDF audit reports are generated 100% locally in your browser. Annotated PNGs bake the numbered overlay into the photo and strip metadata.' })
+    )
   ));
 
   const pinEnabled = Boolean(state.pinRecord?.enabled);
@@ -634,7 +694,10 @@ export function buildSettingsView(ctx) {
           el('button', { type: 'button', class: 'btn btn-danger-soft', id: 'btn-disable-vault', on: { click: () => openVaultDialog('disable') } }, el('span', { text: 'Turn off encryption' }))
         ]
   );
-  section.appendChild(panel('Privacy & security', vaultEnabled ? 'Encrypted vault active' : 'Optional vault & local PIN',
+  section.appendChild(panel('Privacy & security', {
+    id: 'settings-privacy',
+    subtitle: vaultEnabled ? 'Encrypted vault active' : 'Optional vault & PIN'
+  },
     settingRow('Encrypted local vault', el('span', { class: `pill-badge ${vaultEnabled ? 'badge-success' : ''}`.trim(), text: vaultEnabled ? 'AES-256-GCM' : 'Off' }), 'Encrypts all scans, photos, active session, and stats at rest in IndexedDB using PBKDF2-SHA-256 (310,000 iterations) + AES-256-GCM. If you forget the passphrase, data can only be wiped.'),
     vaultButtons,
     settingRow('PIN lock', el('span', { class: `pill-badge ${pinEnabled ? 'badge-success' : ''}`.trim(), text: pinEnabled ? 'On' : 'Off' }), 'A quick 4–6 digit UI gate hashed with PBKDF2-SHA-256. For at-rest encryption, enable the Encrypted local vault above.'),
@@ -649,24 +712,25 @@ export function buildSettingsView(ctx) {
       state.prefs = await db.savePreferences({ autoLockMinutes: Number(value) });
       resetAutoLockTimer();
       toast('Auto-lock setting saved.', 'success');
-    }, 'Auto-lock'), 'When locked, BeanScanner.ca clears in-memory scans, photos, canvases, object URLs, and any unlocked vault key.'),
-    el('div', { class: 'privacy-points' },
-      el('p', null, icon('check', 15), ' Strict same-origin CSP: no CDN, analytics, fonts, or external API calls.'),
-      el('p', null, icon('check', 15), ' Photos are re-encoded through canvas before storage/export so EXIF and GPS metadata are stripped.'),
-      el('p', null, icon('check', 15), ' User text is rendered with textContent; backups are recursively validated and stats recomputed on import.')
-    )
+    }, 'Auto-lock'), 'When locked, BeanScanner.ca clears in-memory scans, photos, canvases, object URLs, and any unlocked vault key.')
   ));
 
-  section.appendChild(panel('Data & reset', 'Destructive actions ask first',
+  section.appendChild(panel('Data & reset', {
+    id: 'settings-data',
+    subtitle: 'Destructive actions ask first'
+  },
     el('div', { class: 'button-row wrap' },
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-rebuild-stats', on: { click: () => rebuildStatsWithFeedback() } }, el('span', { text: 'Verify & rebuild stats' })),
       el('button', { type: 'button', class: 'btn btn-secondary', id: 'btn-reset-stats', on: { click: () => resetStatsWithConfirm() } }, el('span', { text: 'Reset stats only' })),
       el('button', { type: 'button', class: 'btn btn-danger', id: 'btn-clear-all', on: { click: () => openClearAllModal(ctx) } }, icon('trash', 17), el('span', { text: 'Clear all local data' }))
-    ),
-    el('p', { class: 'field-help', text: 'Verify & rebuild stats recalculates totals directly from saved scans. Reset stats keeps scans/photos. Clear all local data wipes scans, stats, settings, references, active session, and (optionally) cached app/model files.' })
+    )
   ));
 
-  section.appendChild(panel('About BeanScanner.ca', `${APP_VERSION_LABEL} · offline-first PWA`,
+  section.appendChild(panel('About BeanScanner.ca', {
+    id: 'settings-about',
+    subtitle: `${APP_VERSION_LABEL} · offline-first PWA`,
+    collapsible: false
+  },
     el('div', { class: 'about-copy' },
       el('p', null, el('strong', { text: 'Medical disclaimer: ' }), 'BeanScanner.ca is a counting and decision-support tool, not a medical device. It does not verify medication. Always check the imprint and appearance of a pill and consult a pharmacist or prescriber when unsure.'),
       el('p', null, el('strong', { text: 'Privacy: ' }), 'Photos, crops, counts, labels and stats stay in this browser. Nothing is uploaded, synced or sent to any server.'),
@@ -676,9 +740,13 @@ export function buildSettingsView(ctx) {
     )
   ));
 
-  section.appendChild(panel('Contact & owner', 'Feedback & support',
+  section.appendChild(panel('Contact & owner', {
+    id: 'settings-contact',
+    subtitle: 'Feedback & support',
+    collapsible: false
+  },
     settingRow('Created by', el('strong', { text: 'JonesCKevin' })),
-    settingRow('Contact', el('a', { href: 'mailto:contact@beanscanner.ca', text: 'contact@beanscanner.ca' }), 'Questions, bug reports, or feedback? BeanScanner.ca never sends telemetry or messages automatically.'),
+    settingRow('Contact', el('a', { href: 'mailto:contact@beanscanner.ca', text: 'contact@beanscanner.ca' })),
     el('div', { class: 'button-row wrap' },
       el('a', { class: 'btn btn-secondary btn-sm', id: 'btn-email-contact', href: 'mailto:contact@beanscanner.ca' }, el('span', { text: 'Email contact@beanscanner.ca' })),
       el('button', {

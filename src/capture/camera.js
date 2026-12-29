@@ -1,4 +1,4 @@
-import { el, icon } from '../utils/dom.js';
+import { el, icon, createSwitchControl, syncSwitchControl } from '../utils/dom.js';
 import { releaseCanvas } from '../vision/canvas-helper.js';
 import { analyzeLiveFrame, createStillnessTracker } from '../vision/live-frame.js';
 
@@ -588,38 +588,32 @@ export async function openLiveCameraModal({
       el('div', { class: 'camera-spinner inline-loading' }, el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('span', { text: 'Starting camera…' }))
     ),
     el('div', { class: 'camera-controls-row' },
-      autoShutterBtn = el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-sm camera-auto-btn',
+      autoShutterBtn = createSwitchControl({
         id: 'camera-auto-shutter-btn',
-        'aria-pressed': 'false',
-        on: {
-          click: () => {
-            autoShutter = !autoShutter;
-            stillnessTracker.reset();
-            autoShutterBtn.classList.toggle('active', autoShutter);
-            autoShutterBtn.setAttribute('aria-pressed', String(autoShutter));
-            autoShutterBtn.lastElementChild.textContent = autoShutter ? 'Hold-still shutter: On' : 'Hold-still shutter: Off';
-            if (!autoShutter && stillnessFill) stillnessFill.style.transform = 'scaleX(0)';
-          }
+        label: 'Hold-still shutter',
+        iconName: 'target',
+        checked: autoShutter,
+        className: 'switch-control-inline camera-auto-btn',
+        onChange: (next, btn) => {
+          autoShutter = next;
+          stillnessTracker.reset();
+          syncSwitchControl(btn, autoShutter);
+          if (!autoShutter && stillnessFill) stillnessFill.style.transform = 'scaleX(0)';
         }
-      }, icon('target', 16), el('span', { text: 'Hold-still shutter: Off' })),
-      canPreviewOutlines ? (liveOutlinesBtn = el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-sm camera-auto-btn',
+      }),
+      canPreviewOutlines ? (liveOutlinesBtn = createSwitchControl({
         id: 'camera-live-outlines-btn',
-        'aria-pressed': 'false',
-        on: {
-          click: () => {
-            liveOutlines = !liveOutlines;
-            liveOutlinesBtn.classList.toggle('active', liveOutlines);
-            liveOutlinesBtn.setAttribute('aria-pressed', String(liveOutlines));
-            liveOutlinesBtn.lastElementChild.textContent = liveOutlines ? 'Live outlines: On' : 'Live outlines: Off';
-            if (liveOutlines) startOutlineLoop();
-            else stopOutlineLoop();
-          }
+        label: 'Live outlines',
+        iconName: 'sparkles',
+        checked: liveOutlines,
+        className: 'switch-control-inline camera-auto-btn',
+        onChange: (next, btn) => {
+          liveOutlines = next;
+          syncSwitchControl(btn, liveOutlines);
+          if (liveOutlines) startOutlineLoop();
+          else stopOutlineLoop();
         }
-      }, icon('sparkles', 16), el('span', { text: 'Live outlines: Off' }))) : null,
+      })) : null,
       rotateBtn = el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm camera-auto-btn',
@@ -634,37 +628,31 @@ export async function openLiveCameraModal({
           }
         }
       }, icon('refresh', 15), el('span', { text: `Rotate ${rotation}°` })),
-      mirrorBtn = el('button', {
-        type: 'button',
-        class: `btn btn-secondary btn-sm camera-auto-btn ${mirror ? 'active' : ''}`.trim(),
+      mirrorBtn = createSwitchControl({
         id: 'camera-mirror-btn',
-        'aria-pressed': String(mirror),
+        label: 'Mirror',
+        checked: mirror,
+        className: 'switch-control-inline camera-auto-btn',
         title: 'Mirror camera horizontally',
-        on: {
-          click: () => {
-            mirror = !mirror;
-            mirrorBtn.classList.toggle('active', mirror);
-            mirrorBtn.setAttribute('aria-pressed', String(mirror));
-            onSaveCameraPrefs?.({ cameraMirror: mirror });
-            syncPreviewAspect();
-          }
+        onChange: (next, btn) => {
+          mirror = next;
+          syncSwitchControl(btn, mirror);
+          onSaveCameraPrefs?.({ cameraMirror: mirror });
+          syncPreviewAspect();
         }
-      }, el('span', { text: 'Mirror' })),
-      typeof onBenchtopCapture === 'function' ? (stayOpenBtn = el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-sm camera-auto-btn',
+      }),
+      typeof onBenchtopCapture === 'function' ? (stayOpenBtn = createSwitchControl({
         id: 'camera-stay-open-btn',
-        'aria-pressed': 'false',
+        label: 'Stay open',
+        iconName: 'batch',
+        checked: stayOpen,
+        className: 'switch-control-inline camera-auto-btn',
         title: 'Keep camera open between consecutive tray pours',
-        on: {
-          click: () => {
-            stayOpen = !stayOpen;
-            stayOpenBtn.classList.toggle('active', stayOpen);
-            stayOpenBtn.setAttribute('aria-pressed', String(stayOpen));
-            stayOpenBtn.lastElementChild.textContent = stayOpen ? 'Stay open: On' : 'Stay open: Off';
-          }
+        onChange: (next, btn) => {
+          stayOpen = next;
+          syncSwitchControl(btn, stayOpen);
         }
-      }, icon('batch', 15), el('span', { text: 'Stay open: Off' }))) : null
+      })) : null
     ),
     el('p', { class: 'field-help', text: 'Preview and outlines stay on this device. Press Space or a USB foot pedal to capture.' }),
     el('p', { class: 'form-error', id: 'camera-error', role: 'alert', hidden: true }),

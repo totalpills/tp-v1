@@ -1,5 +1,6 @@
 import {
-  el, icon, iconButton, clear, mount, announce
+  el, icon, iconButton, clear, mount, announce,
+  createSwitchControl, syncSwitchControl, createHelpTooltip
 } from './utils/dom.js';
 import {
   clamp, uid, localDateKey, formatDateTime, formatShortDate,
@@ -35,7 +36,7 @@ import { assetUrl } from './vision/ort-runtime.js';
 import {
   loadPhotoFile, blobToCanvas, canvasToBlob, canvasToPngBlob, releaseCanvas
 } from './imaging/image-loader.js';
-import { DualCanvasViewer, drawOverlayToContext, OVERLAY_PALETTES } from './imaging/canvas-view.js';
+import { DualCanvasViewer, drawOverlayToContext, OVERLAY_PALETTES, normalizeHexColor } from './imaging/canvas-view.js';
 import * as db from './db.js';
 import { createPwa } from './pwa.js';
 import { toast, showModal, confirmDialog, closeActiveModal } from './ui/feedback.js';
@@ -251,21 +252,90 @@ function statusDot(kind) {
   return el('span', { class: `status-dot status-dot-${kind}`, 'aria-hidden': 'true' });
 }
 
-function panel(title, subtitle, ...children) {
-  return el('section', { class: 'panel settings-panel' },
-    el('div', { class: 'panel-head' },
-      el('h3', { class: 'panel-title', text: title }),
-      subtitle ? el('span', { class: 'panel-subtitle', text: subtitle }) : null
+function syncPillToggle(btn, on) {
+  if (!btn) return;
+  const active = Boolean(on);
+  btn.classList.toggle('is-on', active);
+  btn.classList.toggle('active', active);
+  btn.setAttribute('aria-pressed', String(active));
+  btn.setAttribute('aria-checked', String(active));
+}
+
+let dotColorMenuListenersInstalled = false;
+
+function closeDotColorMenus(except = null) {
+  if (typeof document === 'undefined') return;
+  for (const wrap of document.querySelectorAll('.dot-color-menu-wrap.is-open')) {
+    if (wrap === except) continue;
+    wrap.classList.remove('is-open');
+    wrap.querySelector('.dot-color-menu-btn')?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function installDotColorMenuListeners() {
+  if (dotColorMenuListenersInstalled || typeof document === 'undefined') return;
+  dotColorMenuListenersInstalled = true;
+  document.addEventListener('click', (ev) => {
+    const target = ev.target;
+    if (target instanceof Element && target.closest('.dot-color-menu-wrap')) return;
+    closeDotColorMenus();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeDotColorMenus();
+  });
+}
+
+function makeOverlayPillBtn({ id, text, checked, onClick }) {
+  const on = Boolean(checked);
+  return el('button', {
+    type: 'button',
+    role: 'switch',
+    id,
+    class: `overlay-pill-btn ${on ? 'is-on active' : ''}`.trim(),
+    'aria-checked': String(on),
+    'aria-pressed': String(on),
+    text,
+    on: { click: onClick }
+  });
+}
+
+function panel(title, subtitleOrOpts, ...children) {
+  const opts = (subtitleOrOpts && typeof subtitleOrOpts === 'object')
+    ? subtitleOrOpts
+    : { subtitle: subtitleOrOpts || '' };
+  if (opts.collapsible === false) {
+    return el('section', {
+      class: 'panel settings-panel',
+      id: opts.id || undefined
+    },
+      el('div', { class: 'panel-head' },
+        el('h3', { class: 'panel-title', text: title }),
+        opts.subtitle ? el('span', { class: 'panel-subtitle', text: opts.subtitle }) : null
+      ),
+      el('div', { class: 'panel-body settings-panel-body' }, ...children)
+    );
+  }
+  const details = el('details', {
+    class: 'panel settings-panel details-panel',
+    id: opts.id || undefined
+  },
+    el('summary', { class: 'details-summary' },
+      el('span', { class: 'panel-title', text: title }),
+      opts.subtitle ? el('span', { class: 'details-value-preview', text: opts.subtitle }) : null
     ),
-    el('div', { class: 'panel-body settings-panel-body' }, ...children)
+    el('div', { class: 'panel-body details-body settings-panel-body' }, ...children)
   );
+  details.open = opts.open !== false;
+  return details;
 }
 
 function settingRow(label, valueNode, description = '') {
   return el('div', { class: 'setting-row' },
     el('div', { class: 'setting-copy' },
-      el('div', { class: 'setting-label', text: label }),
-      description ? el('div', { class: 'setting-desc', text: description }) : null
+      el('div', { class: 'setting-label-row' },
+        el('span', { class: 'setting-label', text: label }),
+        description ? createHelpTooltip(description, `About ${label}`) : null
+      )
     ),
     el('div', { class: 'setting-value' }, valueNode)
   );
@@ -898,7 +968,7 @@ async function persistActiveSessionNow() {
     verifierInitials: e.verifierInitials || '',
     doubleCountVerified: Boolean(e.doubleCountVerified),
     secondVerifierInitials: e.doubleCountVerified ? (e.secondVerifierInitials || '') : '',
-    threshold: e.threshold, showOverlay: e.showOverlay, showNumbers: e.showNumbers, overlayStyle: e.overlayStyle || 'boxes', opacity: e.opacity,
+    threshold: e.threshold, showOverlay: e.showOverlay, showNumbers: e.showNumbers, overlayStyle: e.overlayStyle || 'dots', opacity: e.opacity,
     mode: e.mode, activeIndex: e.activeIndex, awaitingTray: e.awaitingTray,
     targetCount: Number(e.targetCount) > 0 ? Number(Number(e.targetCount).toFixed(1)) : null,
     trays: e.trays.map(trayToSession)
@@ -927,8 +997,8 @@ async function restoreEditorFromSession(session) {
   e.secondVerifierInitials = e.doubleCountVerified ? String(session.secondVerifierInitials || '').trim().slice(0, 16) : '';
   e.threshold = clamp(Number(session.threshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
   e.showOverlay = session.showOverlay !== false;
-  e.showNumbers = session.showNumbers !== false;
-  e.overlayStyle = session.overlayStyle === 'dots' ? 'dots' : (session.overlayStyle === 'boxes' ? 'boxes' : (state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes'));
+  e.overlayStyle = session.overlayStyle === 'boxes' ? 'boxes' : (session.overlayStyle === 'dots' ? 'dots' : (state.prefs?.overlayStyle === 'boxes' ? 'boxes' : 'dots'));
+  e.showNumbers = typeof session.showNumbers === 'boolean' ? session.showNumbers : (e.overlayStyle === 'boxes');
   e.opacity = clamp(Number(session.opacity ?? 1), 0, 1);
   e.mode = ['identify', 'half', 'roi'].includes(session.mode) ? session.mode : 'adjust';
   e.targetCount = Number(session.targetCount) > 0 ? Number(Number(session.targetCount).toFixed(1)) : null;
@@ -1054,13 +1124,31 @@ function buildScanView() {
   const viewerTrayRow = el('div', { class: 'viewer-tray-row', id: 'viewer-tray-row' }, dom.trayStrip, dom.addTrayBtn);
 
   const viewerFooter = el('div', { class: 'viewer-footer' },
-    el('div', { class: 'count-summary' },
-      el('div', { class: 'count-main' },
-        dom.countValue = el('strong', { class: 'count-number', id: 'editor-count-value', text: '0' }),
-        dom.countLabel = el('span', { class: 'count-unit', id: 'editor-count-label', text: 'pills' }),
-        dom.tabletTotalBadge = el('span', { class: 'pill-badge tablet-total-badge', id: 'editor-tablet-total', hidden: true })
+    el('div', { class: 'viewer-count-row' },
+      el('div', { class: 'count-summary' },
+        el('div', { class: 'count-main' },
+          dom.countValue = el('strong', { class: 'count-number', id: 'editor-count-value', text: '0' }),
+          dom.countLabel = el('span', { class: 'count-unit', id: 'editor-count-label', text: 'pills' })
+        ),
+        el('div', { class: 'count-sub-row' },
+          dom.tabletTotalBadge = el('span', { class: 'pill-badge tablet-total-badge', id: 'editor-tablet-total', hidden: true }),
+          dom.batchLine = el('span', { class: 'count-sub', id: 'editor-batch-line', hidden: true })
+        )
       ),
-      dom.batchLine = el('div', { class: 'count-sub', id: 'editor-batch-line' })
+      el('div', { class: 'viewer-overlay-toggles', role: 'group', 'aria-label': 'Overlay toggles' },
+        dom.overlayToggle = makeOverlayPillBtn({
+          id: 'toggle-overlay', text: 'Show overlay',
+          checked: e.showOverlay, onClick: () => toggleShowOverlay()
+        }),
+        dom.markerStyleToggle = makeOverlayPillBtn({
+          id: 'toggle-marker-style', text: 'Center dots',
+          checked: e.overlayStyle === 'dots', onClick: () => toggleMarkerStyle()
+        }),
+        dom.numbersToggle = makeOverlayPillBtn({
+          id: 'toggle-numbers', text: 'Show numbers',
+          checked: e.showNumbers, onClick: () => toggleShowNumbers()
+        })
+      )
     ),
     el('div', { class: 'mode-switch', role: 'group', 'aria-label': 'Interaction mode' },
       el('button', { type: 'button', class: 'mode-btn', id: 'mode-adjust', dataset: { mode: 'adjust' }, on: { click: () => setMode('adjust') } }, icon('edit', 15), el('span', { text: 'Adjust' })),
@@ -1180,40 +1268,154 @@ function buildScanView() {
   dom.targetPanel = targetWidget.panel;
   controlColumn.appendChild(dom.targetPanel);
 
-  // Display/overlay controls
-  dom.displayPanel = el('div', { class: 'panel display-panel', id: 'display-panel' },
-    el('div', { class: 'panel-head' },
-      el('h3', { class: 'panel-title', text: 'Overlay & detection' }),
-      el('span', { class: 'legend-inline' },
-        el('span', { class: 'legend-item' }, el('i', { class: 'legend-swatch swatch-ai' }), 'AI'),
+  // Display/overlay controls (collapsible, compact 2-row layout)
+  installDotColorMenuListeners();
+  const dotColorPresets = [
+    { hex: '#22c55e', label: 'Green' },
+    { hex: '#ef4444', label: 'Red' },
+    { hex: '#3b82f6', label: 'Blue' },
+    { hex: '#06b6d4', label: 'Cyan' },
+    { hex: '#f59e0b', label: 'Amber' },
+    { hex: '#ec4899', label: 'Pink' },
+    { hex: '#ffffff', label: 'White' }
+  ];
+  const initialDotPct = Math.round(clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0) * 100);
+  const initialDotColor = normalizeHexColor(state.prefs?.dotColor || '');
+
+  dom.displayPanel = el('details', { class: 'panel details-panel display-panel', id: 'display-panel' },
+    el('summary', { class: 'details-summary' },
+      el('span', { class: 'panel-title', text: 'Overlay & detection' }),
+      dom.displayPreview = el('span', { class: 'details-value-preview', id: 'display-preview', text: e.overlayStyle === 'dots' ? `Center dots · ${Math.round(e.opacity * 100)}%` : `Boxes · ${Math.round(e.opacity * 100)}%` })
+    ),
+    el('div', { class: 'panel-body details-body display-controls' },
+      el('div', { class: 'legend-bar', 'aria-label': 'Marker legend' },
+        el('span', { class: 'legend-item' }, dom.legendAiSwatch = el('i', { class: 'legend-swatch swatch-ai' }), 'AI'),
         el('span', { class: 'legend-item' }, el('i', { class: 'legend-swatch swatch-manual' }), 'Manual'),
         el('span', { class: 'legend-item' }, el('i', { class: 'legend-swatch swatch-half' }), 'Half ½'),
         el('span', { class: 'legend-item' }, el('i', { class: 'legend-swatch swatch-outlier' }), 'Outlier')
-      )
-    ),
-    el('div', { class: 'panel-body display-controls' },
-      el('div', { class: 'toggle-row' },
-        dom.overlayToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-overlay', 'aria-pressed': 'true', on: { click: () => toggleShowOverlay() } }, icon('eye', 16), el('span', { text: 'Show overlay' })),
-        dom.numbersToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-numbers', 'aria-pressed': 'true', on: { click: () => toggleShowNumbers() } }, icon('hash', 16), el('span', { text: 'Show numbers' })),
-        dom.markerStyleToggle = el('button', { type: 'button', class: 'toggle-btn', id: 'toggle-marker-style', 'aria-pressed': 'false', on: { click: () => toggleMarkerStyle() } }, icon('dot', 16), el('span', { text: 'Center dots' }))
       ),
-      el('div', { class: 'slider-field' },
-        el('div', { class: 'slider-label-row' },
-          el('label', { for: 'opacity-range', text: 'Overlay opacity' }),
-          dom.opacityValue = el('output', { class: 'slider-value', id: 'opacity-value', for: 'opacity-range', text: '100%' })
-        ),
-        dom.opacityRange = el('input', { type: 'range', id: 'opacity-range', class: 'range', min: '0', max: '100', step: '5', value: '100', 'aria-label': 'Overlay opacity', on: { input: (ev) => setOpacity(Number(ev.target.value) / 100) } })
-      ),
-      el('div', { class: 'slider-field' },
-        el('div', { class: 'slider-label-row' },
-          el('label', { for: 'confidence-range', text: 'Live confidence threshold' }),
-          el('span', { class: 'slider-value-group' },
-            dom.confidenceVisible = el('span', { class: 'muted-small', id: 'confidence-visible' }),
-            dom.confidenceValue = el('output', { class: 'slider-value', id: 'confidence-value', for: 'confidence-range', text: CONFIDENCE_DEFAULT.toFixed(2) })
+      el('div', { class: 'dot-controls-row' },
+        dom.dotSizeField = el('div', { class: 'dot-size-control' },
+          el('div', { class: 'slider-label-row' },
+            el('label', { for: 'dot-size-range', text: 'Dot size' }),
+            dom.dotSizeValue = el('output', { class: 'slider-value', id: 'dot-size-value', for: 'dot-size-range', text: `${initialDotPct}%` })
+          ),
+          el('div', { class: 'range-stepper' },
+            el('button', {
+              type: 'button',
+              id: 'dot-size-dec',
+              class: 'stepper-btn',
+              'aria-label': 'Decrease center dot size',
+              text: '−',
+              on: { click: () => setDotSizeScale((Number(state.prefs?.dotSizeScale ?? 1) || 1) - 0.1) }
+            }),
+            dom.dotSizeRange = el('input', {
+              type: 'range', id: 'dot-size-range', class: 'range', min: '50', max: '200', step: '5',
+              value: String(initialDotPct), 'aria-label': 'Center dot size',
+              on: { input: (ev) => setDotSizeScale(Number(ev.target.value) / 100) }
+            }),
+            el('button', {
+              type: 'button',
+              id: 'dot-size-inc',
+              class: 'stepper-btn',
+              'aria-label': 'Increase center dot size',
+              text: '+',
+              on: { click: () => setDotSizeScale((Number(state.prefs?.dotSizeScale ?? 1) || 1) + 0.1) }
+            })
           )
         ),
-        dom.confidenceRange = el('input', { type: 'range', id: 'confidence-range', class: 'range', min: String(CONFIDENCE_MIN), max: String(CONFIDENCE_MAX), step: '0.01', value: String(CONFIDENCE_DEFAULT), 'aria-label': 'Detection confidence threshold', on: { input: (ev) => setThreshold(Number(ev.target.value)) } }),
-        el('p', { class: 'field-help', text: 'Filters AI boxes in memory. Manual boxes are always kept.' })
+        dom.dotColorField = el('div', { class: 'dot-color-menu-wrap', id: 'dot-color-row' },
+          dom.dotColorMenuBtn = el('button', {
+            type: 'button',
+            id: 'dot-color-menu-btn',
+            class: 'dot-color-menu-btn',
+            'aria-haspopup': 'true',
+            'aria-expanded': 'false',
+            'aria-controls': 'dot-color-popover',
+            on: {
+              click: (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const wrap = dom.dotColorField;
+                if (!wrap) return;
+                const willOpen = !wrap.classList.contains('is-open');
+                closeDotColorMenus(wrap);
+                wrap.classList.toggle('is-open', willOpen);
+                dom.dotColorMenuBtn?.setAttribute('aria-expanded', String(willOpen));
+                if (willOpen) {
+                  const rect = dom.dotColorMenuBtn.getBoundingClientRect();
+                  wrap.classList.toggle('open-below', rect.top < 170);
+                }
+              }
+            }
+          },
+            dom.dotColorBtnSwatch = el('span', {
+              class: 'dot-color-btn-swatch',
+              'aria-hidden': 'true',
+              style: initialDotColor ? { background: initialDotColor } : null
+            }),
+            el('span', { text: 'Color' }),
+            dom.dotColorLabel = el('span', { class: 'muted-small', id: 'dot-color-label', text: initialDotColor ? initialDotColor.toUpperCase() : 'Auto' })
+          ),
+          dom.dotColorPopover = el('div', {
+            id: 'dot-color-popover',
+            class: 'dot-color-popover',
+            role: 'dialog',
+            'aria-label': 'Choose center dot color'
+          },
+            el('div', { class: 'dot-color-swatches', role: 'group', 'aria-label': 'Center dot color presets' },
+              dom.dotColorAutoBtn = el('button', {
+                type: 'button',
+                id: 'dot-color-auto',
+                class: `dot-color-auto ${!initialDotColor ? 'active' : ''}`.trim(),
+                'aria-pressed': String(!initialDotColor),
+                text: 'Auto',
+                on: { click: () => { setDotColor(''); closeDotColorMenus(); } }
+              }),
+              ...dotColorPresets.map((p) => el('button', {
+                type: 'button',
+                class: `dot-swatch-btn ${initialDotColor === p.hex ? 'active' : ''}`.trim(),
+                dataset: { dotColor: p.hex },
+                title: p.label,
+                'aria-label': `${p.label} center dot color`,
+                'aria-pressed': String(initialDotColor === p.hex),
+                style: { background: p.hex },
+                on: { click: () => { setDotColor(p.hex); closeDotColorMenus(); } }
+              })),
+              dom.dotColorInput = el('input', {
+                type: 'color',
+                id: 'dot-color-input',
+                class: 'dot-color-picker',
+                value: initialDotColor || '#22c55e',
+                'aria-label': 'Custom center dot color',
+                title: 'Custom center dot color',
+                on: { input: (ev) => setDotColor(ev.target.value) }
+              })
+            )
+          )
+        )
+      ),
+      el('div', { class: 'display-sliders-row' },
+        el('div', { class: 'slider-field' },
+          el('div', { class: 'slider-label-row' },
+            el('label', { for: 'opacity-range', text: 'Opacity' }),
+            dom.opacityValue = el('output', { class: 'slider-value', id: 'opacity-value', for: 'opacity-range', text: '100%' })
+          ),
+          dom.opacityRange = el('input', { type: 'range', id: 'opacity-range', class: 'range', min: '0', max: '100', step: '5', value: '100', 'aria-label': 'Overlay opacity', on: { input: (ev) => setOpacity(Number(ev.target.value) / 100) } })
+        ),
+        el('div', { class: 'slider-field' },
+          el('div', { class: 'slider-label-row' },
+            el('span', { class: 'setting-label-row' },
+              el('label', { for: 'confidence-range', text: 'Confidence' }),
+              createHelpTooltip('Filters AI detections in memory. Manual boxes are always kept.', 'About confidence threshold')
+            ),
+            el('span', { class: 'slider-value-group' },
+              dom.confidenceVisible = el('span', { class: 'muted-small', id: 'confidence-visible' }),
+              dom.confidenceValue = el('output', { class: 'slider-value', id: 'confidence-value', for: 'confidence-range', text: CONFIDENCE_DEFAULT.toFixed(2) })
+            )
+          ),
+          dom.confidenceRange = el('input', { type: 'range', id: 'confidence-range', class: 'range', min: String(CONFIDENCE_MIN), max: String(CONFIDENCE_MAX), step: '0.01', value: String(CONFIDENCE_DEFAULT), 'aria-label': 'Detection confidence threshold', on: { input: (ev) => setThreshold(Number(ev.target.value)) } })
+        )
       )
     )
   );
@@ -1259,21 +1461,20 @@ function buildScanView() {
             on: { input: (ev) => { state.editor.verifierInitials = String(ev.target.value || '').slice(0, 16); persistDebounced(); } }
           })
         ),
-        el('label', { class: 'audit-check-label', for: 'double-count-check' },
-          dom.doubleCountCheck = el('input', {
-            type: 'checkbox', id: 'double-count-check', checked: Boolean(e.doubleCountVerified),
-            on: {
-              change: (ev) => {
-                state.editor.doubleCountVerified = Boolean(ev.target.checked);
-                if (!state.editor.doubleCountVerified) state.editor.secondVerifierInitials = '';
-                if (dom.secondVerifierInput?.parentElement) dom.secondVerifierInput.parentElement.hidden = !state.editor.doubleCountVerified;
-                if (dom.secondVerifierInput && !state.editor.doubleCountVerified) dom.secondVerifierInput.value = '';
-                persistDebounced();
-              }
-            }
-          }),
-          el('span', { text: '2nd count verified' })
-        ),
+        dom.doubleCountCheck = createSwitchControl({
+          id: 'double-count-check',
+          label: '2nd count verified',
+          checked: Boolean(e.doubleCountVerified),
+          className: 'switch-control-inline audit-switch',
+          onChange: (next, btn) => {
+            state.editor.doubleCountVerified = next;
+            syncSwitchControl(btn, next);
+            if (!next) state.editor.secondVerifierInitials = '';
+            if (dom.secondVerifierInput?.parentElement) dom.secondVerifierInput.parentElement.hidden = !next;
+            if (dom.secondVerifierInput && !next) dom.secondVerifierInput.value = '';
+            persistDebounced();
+          }
+        }),
         el('label', { class: 'field audit-second-field', for: 'second-verifier-input', hidden: !e.doubleCountVerified },
           el('span', { class: 'field-label', text: '2nd initials' }),
           dom.secondVerifierInput = el('input', {
@@ -1332,9 +1533,11 @@ function syncViewerOptions() {
     excludedDetections: active ? (active.excludedDetections || []) : [],
     showOverlay: e.showOverlay,
     showNumbers: e.showNumbers,
-    markerStyle: e.overlayStyle || 'boxes',
+    markerStyle: e.overlayStyle || 'dots',
     markerPalette: state.prefs?.markerPalette || 'default',
     markerSize: state.prefs?.markerSize || 'md',
+    dotSizeScale: clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0),
+    dotColor: normalizeHexColor(state.prefs?.dotColor || ''),
     opacity: e.opacity,
     selectedId: e.mode === 'identify' ? e.selectedDetectionId : null,
     reviewId: e.reviewDetectionId || null,
@@ -1391,27 +1594,17 @@ function renderEditorBanners() {
     ));
   }
 
-  if (active && Array.isArray(active.outlierDetections) && active.outlierDetections.length > 0 && !active.outlierDismissed && !e.awaitingTray) {
-    const outCount = active.outlierDetections.length;
-    nodes.push(el('div', { class: 'banner banner-warning', id: 'outlier-banner' },
-      icon('warn', 17),
-      el('div', { class: 'banner-copy' },
-        el('strong', { text: `${outCount} possible mismatch${outCount === 1 ? '' : 'es'} flagged` }),
-        el('span', { text: ' – inspect size/color outliers before saving.' })
-      ),
-      el('div', { class: 'banner-actions' },
-        el('button', {
-          type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-inspect-outlier', text: 'Inspect',
-          on: { click: () => { const target = active.outlierDetections[0]; if (target) state.viewer?.focusDetection?.(target); } }
-        }),
-        iconButton('x', 'Dismiss mismatch notice', () => { active.outlierDismissed = true; renderEditorBanners(); }, { size: 15 })
-      )
-    ));
-  }
+  const unreviewedOutliers = active && Array.isArray(active.outlierDetections)
+    ? active.outlierDetections.filter((d) => !d.reviewed)
+    : [];
+  const uncertain = active && Array.isArray(active.uncertainDetections)
+    ? active.uncertainDetections
+    : [];
 
-  if (active && Array.isArray(active.uncertainDetections) && active.uncertainDetections.length > 0 && !e.awaitingTray) {
+  if ((unreviewedOutliers.length > 0 || uncertain.length > 0) && !e.awaitingTray) {
     const bar = buildUncertainReviewBar({
-      uncertain: active.uncertainDetections,
+      uncertain,
+      outliers: unreviewedOutliers,
       currentId: e.reviewDetectionId,
       onFocus: (det) => {
         e.reviewDetectionId = det.id;
@@ -1440,7 +1633,7 @@ function renderEditorBanners() {
         e.reviewDetectionId = null;
         haptic(18);
         afterDetectionsChanged(active);
-        toast('All uncertain detections confirmed.', 'success');
+        toast('All flagged detections confirmed.', 'success');
         persistDebounced();
       }
     });
@@ -1463,7 +1656,7 @@ function updateEditorChrome() {
   const total = editorTotalCount();
   const tabletTotal = editorTabletTotal();
   if (dom.countValue) dom.countValue.textContent = String(active ? activeCount : total);
-  if (dom.countLabel) dom.countLabel.textContent = active ? (activeCount === 1 ? 'pill on this tray' : 'pills on this tray') : (total === 1 ? 'pill this batch' : 'pills this batch');
+  if (dom.countLabel) dom.countLabel.textContent = active ? (activeCount === 1 ? 'pill' : 'pills') : (total === 1 ? 'pill' : 'pills');
   if (dom.tabletTotalBadge) {
     const shownTablets = active ? (active.tabletTotal ?? activeCount) : tabletTotal;
     const hasHalf = Math.abs(shownTablets - (active ? activeCount : total)) > 1e-6;
@@ -1483,12 +1676,12 @@ function updateEditorChrome() {
 
   if (dom.batchLine) {
     const parts = [];
-    if (e.trays.length > 1) parts.push(`Batch total: ${total} pills across ${e.trays.length} trays`);
-    else if (e.awaitingTray) parts.push(`Running total: ${total} pill${total === 1 ? '' : 's'} · 1 tray saved`);
-    else if (active) parts.push(`Tray ${e.activeIndex + 1} of ${e.trays.length}`);
+    if (e.trays.length > 1) parts.push(`Batch: ${total} (${e.trays.length} trays)`);
+    else if (e.awaitingTray) parts.push(`Running: ${total} · 1 tray saved`);
     if (active && active.excludedByRoiCount > 0) parts.push(`${active.excludedByRoiCount} outside zone`);
-    if (e.scanId) parts.push('Editing saved scan');
+    if (e.scanId) parts.push('Editing saved');
     dom.batchLine.textContent = parts.join(' · ');
+    dom.batchLine.hidden = !parts.length;
   }
 
   // Mode buttons
@@ -1526,19 +1719,41 @@ function updateEditorChrome() {
   }
 
   // Display controls
-  if (dom.overlayToggle) {
-    dom.overlayToggle.classList.toggle('active', e.showOverlay);
-    dom.overlayToggle.setAttribute('aria-pressed', String(e.showOverlay));
-    dom.overlayToggle.lastElementChild.textContent = e.showOverlay ? 'Hide overlay' : 'Show overlay';
+  const isDots = e.overlayStyle === 'dots';
+  const dotScale = clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0);
+  const dotPct = Math.round(dotScale * 100);
+  const customDotColor = normalizeHexColor(state.prefs?.dotColor || '');
+
+  if (dom.overlayToggle) syncPillToggle(dom.overlayToggle, e.showOverlay);
+  if (dom.numbersToggle) syncPillToggle(dom.numbersToggle, e.showNumbers);
+  if (dom.markerStyleToggle) syncPillToggle(dom.markerStyleToggle, isDots);
+  if (dom.displayPreview) {
+    dom.displayPreview.textContent = e.showOverlay
+      ? `${isDots ? 'Center dots' : 'Boxes'} · ${Math.round(e.opacity * 100)}%`
+      : 'Hidden';
   }
-  if (dom.numbersToggle) {
-    dom.numbersToggle.classList.toggle('active', e.showNumbers);
-    dom.numbersToggle.setAttribute('aria-pressed', String(e.showNumbers));
+  if (dom.dotSizeRange) dom.dotSizeRange.value = String(dotPct);
+  if (dom.dotSizeValue) dom.dotSizeValue.textContent = `${dotPct}%`;
+  if (dom.dotColorLabel) dom.dotColorLabel.textContent = customDotColor ? customDotColor.toUpperCase() : 'Auto';
+  if (dom.dotColorBtnSwatch) {
+    if (customDotColor) dom.dotColorBtnSwatch.style.setProperty('background', customDotColor);
+    else dom.dotColorBtnSwatch.style.removeProperty('background');
   }
-  if (dom.markerStyleToggle) {
-    const isDots = e.overlayStyle === 'dots';
-    dom.markerStyleToggle.classList.toggle('active', isDots);
-    dom.markerStyleToggle.setAttribute('aria-pressed', String(isDots));
+  if (dom.dotColorInput && customDotColor) dom.dotColorInput.value = customDotColor;
+  if (dom.dotColorAutoBtn) {
+    dom.dotColorAutoBtn.classList.toggle('active', !customDotColor);
+    dom.dotColorAutoBtn.setAttribute('aria-pressed', String(!customDotColor));
+  }
+  if (dom.displayPanel) {
+    for (const sw of dom.displayPanel.querySelectorAll('.dot-swatch-btn[data-dot-color]')) {
+      const match = Boolean(customDotColor && sw.dataset.dotColor === customDotColor);
+      sw.classList.toggle('active', match);
+      sw.setAttribute('aria-pressed', String(match));
+    }
+  }
+  if (dom.legendAiSwatch) {
+    if (customDotColor) dom.legendAiSwatch.style.setProperty('background', customDotColor);
+    else dom.legendAiSwatch.style.removeProperty('background');
   }
   if (dom.opacityRange) dom.opacityRange.value = String(Math.round(e.opacity * 100));
   if (dom.opacityValue) dom.opacityValue.textContent = `${Math.round(e.opacity * 100)}%`;
@@ -1547,7 +1762,7 @@ function updateEditorChrome() {
   if (dom.confidenceVisible) {
     if (active) {
       const totalRaw = active.rawDetections.filter((d) => !d.removed).length;
-      dom.confidenceVisible.textContent = `${active.count} of ${totalRaw} shown`;
+      dom.confidenceVisible.textContent = `${active.count}/${totalRaw}`;
     } else dom.confidenceVisible.textContent = '';
   }
 
@@ -1872,8 +2087,29 @@ function setOpacity(value) {
   state.editor.opacity = clamp(Number(value) || 0, 0, 1);
   if (dom.opacityValue) dom.opacityValue.textContent = `${Math.round(state.editor.opacity * 100)}%`;
   if (dom.opacityRange) dom.opacityRange.value = String(Math.round(state.editor.opacity * 100));
+  if (dom.displayPreview && state.editor.showOverlay) {
+    dom.displayPreview.textContent = `${state.editor.overlayStyle === 'dots' ? 'Center dots' : 'Boxes'} · ${Math.round(state.editor.opacity * 100)}%`;
+  }
   syncViewerOptions();
   persistDebounced();
+}
+
+function setDotSizeScale(value) {
+  const next = clamp(Math.round((Number(value) || 1) * 20) / 20, 0.5, 2.0);
+  state.prefs = { ...(state.prefs || {}), dotSizeScale: next };
+  db.savePreferences({ dotSizeScale: next }).catch(() => {});
+  const pct = Math.round(next * 100);
+  if (dom.dotSizeValue) dom.dotSizeValue.textContent = `${pct}%`;
+  if (dom.dotSizeRange) dom.dotSizeRange.value = String(pct);
+  syncViewerOptions();
+}
+
+function setDotColor(hex) {
+  const next = normalizeHexColor(hex);
+  state.prefs = { ...(state.prefs || {}), dotColor: next };
+  db.savePreferences({ dotColor: next }).catch(() => {});
+  syncViewerOptions();
+  updateEditorChrome();
 }
 
 function setThreshold(value) {
@@ -3162,9 +3398,11 @@ function exportCurrentPng() {
   try {
     const canvas = state.viewer.getAnnotatedCanvas({
       showNumbers: state.editor.showNumbers,
-      markerStyle: state.editor.overlayStyle || 'boxes',
+      markerStyle: state.editor.overlayStyle || 'dots',
       markerPalette: state.prefs?.markerPalette || 'default',
       markerSize: state.prefs?.markerSize || 'md',
+      dotSizeScale: clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0),
+      dotColor: normalizeHexColor(state.prefs?.dotColor || ''),
       includeSelection: false
     });
     canvasToPngBlob(canvas).then((blob) => {
@@ -3194,12 +3432,14 @@ async function exportScanPng(scan) {
     const ctx = out.getContext('2d');
     ctx.drawImage(canvas, 0, 0);
     if (visible.length || excludedDetections.length) {
-      const markerStyle = state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes';
+      const markerStyle = state.prefs?.overlayStyle === 'boxes' ? 'boxes' : 'dots';
       drawOverlayToContext(ctx, {
         width: out.width, height: out.height, detections: visible, excludedDetections,
         showNumbers: markerStyle !== 'dots', markerStyle,
         markerPalette: state.prefs?.markerPalette || 'default',
         markerSize: state.prefs?.markerSize || 'md',
+        dotSizeScale: clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0),
+        dotColor: normalizeHexColor(state.prefs?.dotColor || ''),
         opacity: 1, selectedId: null,
         threshold, roi: tray.roi || null,
         viewScale: 1200 / Math.max(out.width, out.height),
@@ -3220,9 +3460,11 @@ async function shareCurrentPng() {
   try {
     const canvas = state.viewer.getAnnotatedCanvas({
       showNumbers: state.editor.showNumbers,
-      markerStyle: state.editor.overlayStyle || 'boxes',
+      markerStyle: state.editor.overlayStyle || 'dots',
       markerPalette: state.prefs?.markerPalette || 'default',
       markerSize: state.prefs?.markerSize || 'md',
+      dotSizeScale: clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0),
+      dotColor: normalizeHexColor(state.prefs?.dotColor || ''),
       includeSelection: false
     });
     const blob = await canvasToPngBlob(canvas);
@@ -3254,7 +3496,7 @@ async function canvasToJpegBytes(canvas, maxSide = 1280, quality = 0.82) {
   }
 }
 
-async function renderTrayAnnotatedJpeg(tray, { threshold, showNumbers = true, markerStyle = 'boxes', markerPalette = 'default', markerSize = 'md' }) {
+async function renderTrayAnnotatedJpeg(tray, { threshold, showNumbers = false, markerStyle = 'dots', markerPalette = 'default', markerSize = 'md', dotSizeScale = 1, dotColor = '' }) {
   if (!tray) return null;
   let ownedCanvas = null;
   let src = tray.sourceCanvas || null;
@@ -3278,7 +3520,7 @@ async function renderTrayAnnotatedJpeg(tray, { threshold, showNumbers = true, ma
     if (visible.length || excludedDetections.length) {
       drawOverlayToContext(ctx, {
         width: out.width, height: out.height, detections: visible, excludedDetections,
-        showNumbers, markerStyle, markerPalette, markerSize,
+        showNumbers, markerStyle, markerPalette, markerSize, dotSizeScale, dotColor,
         opacity: 1, selectedId: null, threshold, roi: tray.roi || null,
         viewScale: 1200 / Math.max(out.width, out.height),
         clear: false
@@ -3296,18 +3538,20 @@ async function exportCurrentPdf() {
   if (!active) { toast('No active tray to export.', 'info'); return; }
   try {
     const e = state.editor;
-    const markerStyle = e.overlayStyle || 'boxes';
+    const markerStyle = e.overlayStyle || 'dots';
     const markerPalette = state.prefs?.markerPalette || 'default';
     const markerSize = state.prefs?.markerSize || 'md';
+    const dotSizeScale = clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0);
+    const dotColor = normalizeHexColor(state.prefs?.dotColor || '');
     const showNumbers = e.showNumbers;
     const trayJpegs = [];
     for (let i = 0; i < e.trays.length; i++) {
       const t = e.trays[i];
       if (t === active && active.sourceCanvas && state.viewer) {
-        const annotated = state.viewer.getAnnotatedCanvas({ showNumbers, markerStyle, markerPalette, markerSize, includeSelection: false });
+        const annotated = state.viewer.getAnnotatedCanvas({ showNumbers, markerStyle, markerPalette, markerSize, dotSizeScale, dotColor, includeSelection: false });
         try { trayJpegs.push(await canvasToJpegBytes(annotated)); } finally { releaseCanvas(annotated); }
       } else {
-        trayJpegs.push(await renderTrayAnnotatedJpeg(t, { threshold: e.threshold, showNumbers, markerStyle, markerPalette, markerSize }));
+        trayJpegs.push(await renderTrayAnnotatedJpeg(t, { threshold: e.threshold, showNumbers, markerStyle, markerPalette, markerSize, dotSizeScale, dotColor }));
       }
     }
     const total = editorTotalCount();
@@ -3362,13 +3606,15 @@ async function exportScanPdf(scan) {
   try {
     const trays = scan.trays || [];
     const threshold = clamp(Number(scan.confidenceThreshold ?? CONFIDENCE_DEFAULT), CONFIDENCE_MIN, CONFIDENCE_MAX);
-    const markerStyle = state.prefs?.overlayStyle === 'dots' ? 'dots' : 'boxes';
+    const markerStyle = state.prefs?.overlayStyle === 'boxes' ? 'boxes' : 'dots';
     const markerPalette = state.prefs?.markerPalette || 'default';
     const markerSize = state.prefs?.markerSize || 'md';
+    const dotSizeScale = clamp(Number(state.prefs?.dotSizeScale ?? 1) || 1, 0.5, 2.0);
+    const dotColor = normalizeHexColor(state.prefs?.dotColor || '');
     const showNumbers = markerStyle !== 'dots';
     const trayJpegs = [];
     for (const t of trays) {
-      trayJpegs.push(await renderTrayAnnotatedJpeg(t, { threshold, showNumbers, markerStyle, markerPalette, markerSize }));
+      trayJpegs.push(await renderTrayAnnotatedJpeg(t, { threshold, showNumbers, markerStyle, markerPalette, markerSize, dotSizeScale, dotColor }));
     }
     const halfCount = Number(scan.halfCount) || 0;
     const tabletTotal = Number(scan.tabletTotal ?? scan.count) || 0;
@@ -3454,6 +3700,11 @@ function openBarcodeScanner({ getStructured, applyMatch, initialCode = '' }) {
     getReferences: () => state.references || [],
     getCustomDrugs: () => state.customDrugs || [],
     getCurrentStructured: getStructured,
+    preferredCameraId: state.prefs?.preferredCameraId || '',
+    onSaveCameraPrefs: (patch) => {
+      state.prefs = { ...(state.prefs || {}), ...patch };
+      db.savePreferences(patch).catch(() => {});
+    },
     initialCode,
     onApplyDrug: (match) => {
       applyMatch?.(match);
@@ -3635,6 +3886,11 @@ function getViewCtx() {
     thumbUrlFor, refThumbUrlFor, reloadReferences,
     openScanInEditor, exportScanPng, exportScanPdf, exportHistoryCsv, exportHistoryPdf,
     openCycleCount, reloadDetector, useDemoMode,
+    canUseLiveCamera, loadPhotoFile,
+    onSaveCameraPrefs: (patch) => {
+      state.prefs = { ...(state.prefs || {}), ...patch };
+      db.savePreferences(patch).catch(() => {});
+    },
     verifyIdentifierModel, updateSettingsModelPanel, applyAppUpdate, checkAndReloadApp,
     changeRetention, applyRetentionIfNeeded, lockApp,
     openPinDialog, openVaultDialog, enrollPasskey, removePasskey, resetAutoLockTimer,
@@ -3867,9 +4123,14 @@ async function enterApp() {
     initKeyboardShortcuts();
     state.prefs = await db.getPreferences();
     applyMarkerPalette(state.prefs?.markerPalette || 'default');
-    if (state.prefs?.overlayStyle === 'dots' && !state.editor.trays.length) {
-      state.editor.overlayStyle = 'dots';
-      state.editor.showNumbers = false;
+    if (!state.editor.trays.length) {
+      if (state.prefs?.overlayStyle === 'boxes') {
+        state.editor.overlayStyle = 'boxes';
+        state.editor.showNumbers = true;
+      } else {
+        state.editor.overlayStyle = 'dots';
+        state.editor.showNumbers = false;
+      }
     }
     state.pinRecord = await db.getPinRecord();
     state.vaultRecord = await db.getVaultRecord();

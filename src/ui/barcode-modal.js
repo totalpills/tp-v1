@@ -5,28 +5,33 @@ import {
 } from '../vision/barcode.js';
 import { formatDrugLabel } from '../utils/drug-catalog.js';
 
-export async function openBarcodeScannerModal({
-  showModal,
+/**
+ * Reusable inline barcode scanner controller (camera selector, live video loop,
+ * and photo-import lookup) shared by both the bottle barcode modal and the
+ * Manage custom medications form.
+ */
+export function createBarcodeScannerController({
   canUseLiveCamera,
   loadPhotoFile,
-  getReferences,
-  getCustomDrugs,
-  getCurrentStructured,
-  onApplyDrug,
-  onLinkBarcode,
-  toast,
-  initialCode = ''
-}) {
+  preferredCameraId = '',
+  onSaveCameraPrefs = null,
+  onDetected = null,
+  onRunningChange = null,
+  toast = null,
+  idPrefix = 'barcode'
+} = {}) {
   let stream = null;
   let videoEl = null;
+  let statusPillEl = null;
   let pollTimer = null;
   let sampleCanvas = null;
-  let modalClosed = false;
-  let lastCode = '';
-  let lastMatch = null;
-  let closeModal = null;
+  let destroyed = false;
+  let preferredDeviceId = String(preferredCameraId || '');
+
+  const isRunning = () => Boolean(stream);
 
   const stopCamera = () => {
+    const wasRunning = Boolean(stream || pollTimer !== null || !cameraWrap.hidden);
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -40,7 +45,237 @@ export async function openBarcodeScannerModal({
     if (videoEl) {
       try { videoEl.srcObject = null; } catch (_) { /* ignore */ }
     }
+    cameraWrap.hidden = true;
+    clear(cameraWrap);
+    if (wasRunning) onRunningChange?.(false);
   };
+
+  const deviceSelectEl = el('select', {
+    id: `${idPrefix}-device-select`,
+    class: 'input select-input camera-device-select',
+    'aria-label': 'Select barcode camera',
+    on: {
+      change: (ev) => {
+        const nextId = String(ev.target.value || '');
+        if (!nextId || nextId === preferredDeviceId) return;
+        preferredDeviceId = nextId;
+        onSaveCameraPrefs?.({ preferredCameraId: nextId });
+        if (stream || !cameraWrap.hidden) startCamera();
+      }
+    }
+  });
+
+  const deviceRowEl = el('div', {
+    class: 'camera-device-row barcode-device-row',
+    id: `${idPrefix}-device-row`,
+    hidden: true
+  },
+    el('label', { class: 'muted-small', for: `${idPrefix}-device-select`, text: 'Camera:' }),
+    deviceSelectEl
+  );
+
+  const cameraWrap = el('div', { class: 'barcode-camera-wrap', id: `${idPrefix}-camera-wrap`, hidden: true });
+
+  const photoInput = el('input', {
+    type: 'file',
+    id: `${idPrefix}-photo-input`,
+    class: 'visually-hidden',
+    accept: 'image/*',
+    tabindex: '-1',
+    'aria-hidden': 'true'
+  });
+
+  const refreshDevices = async () => {
+    if (destroyed || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      const activeTrackId = stream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || '';
+      clear(deviceSelectEl);
+      cams.forEach((cam, idx) => {
+        deviceSelectEl.appendChild(el('option', { value: cam.deviceId, text: cam.label || `Camera ${idx + 1}` }));
+      });
+      const showRow = cams.length > 1 || (cams.length >= 1 && Boolean(stream));
+      deviceRowEl.hidden = !showRow;
+      if (activeTrackId && cams.some((c) => c.deviceId === activeTrackId)) {
+        deviceSelectEl.value = activeTrackId;
+        preferredDeviceId = activeTrackId;
+      } else if (preferredDeviceId && cams.some((c) => c.deviceId === preferredDeviceId)) {
+        deviceSelectEl.value = preferredDeviceId;
+      }
+    } catch (_) {
+      deviceRowEl.hidden = true;
+    }
+  };
+
+  const acquireStream = async () => {
+    const baseVideo = preferredDeviceId
+      ? { deviceId: { exact: preferredDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: false, video: baseVideo });
+    } catch (err) {
+      if (preferredDeviceId && (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError')) {
+        preferredDeviceId = '';
+        onSaveCameraPrefs?.({ preferredCameraId: '' });
+        toast?.('Saved camera not found – using default camera.', 'warning', 3500);
+        return await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        });
+      }
+      throw err;
+    }
+  };
+
+  const startCamera = async () => {
+    if (destroyed) return;
+    if (!canUseLiveCamera?.()) {
+      photoInput.click();
+      return;
+    }
+    stopCamera();
+    cameraWrap.hidden = false;
+    clear(cameraWrap);
+    videoEl = el('video', { class: 'camera-video barcode-video', autoplay: true, playsinline: true, muted: true });
+    statusPillEl = el('div', {
+      class: 'barcode-status-pill',
+      id: `${idPrefix}-status-pill`,
+      role: 'status',
+      text: 'Starting camera…'
+    });
+    const stopBtn = el('button', {
+      type: 'button',
+      class: 'icon-btn barcode-stop-btn',
+      'aria-label': 'Stop barcode camera',
+      title: 'Stop camera',
+      on: { click: () => stopCamera() }
+    }, icon('x', 15));
+    cameraWrap.append(
+      videoEl,
+      el('div', { class: 'barcode-guide-line', 'aria-hidden': 'true' }),
+      stopBtn,
+      statusPillEl
+    );
+    onRunningChange?.(true);
+    try {
+      const acquired = await acquireStream();
+      if (destroyed) {
+        try { acquired.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
+        return;
+      }
+      stream = acquired;
+      videoEl.srcObject = stream;
+      await videoEl.play().catch(() => {});
+      await refreshDevices();
+      if (statusPillEl) statusPillEl.textContent = 'Scanning… hold barcode steady';
+      sampleCanvas = document.createElement('canvas');
+      let busyDetect = false;
+      pollTimer = setInterval(async () => {
+        if (destroyed || busyDetect || !videoEl || !videoEl.videoWidth || !videoEl.videoHeight || !sampleCanvas) return;
+        busyDetect = true;
+        try {
+          const vw = videoEl.videoWidth;
+          const vh = videoEl.videoHeight;
+          const scale = Math.min(1, 1024 / Math.max(vw, vh));
+          const sw = Math.max(1, Math.round(vw * scale));
+          const sh = Math.max(1, Math.round(vh * scale));
+          if (sampleCanvas.width !== sw || sampleCanvas.height !== sh) {
+            sampleCanvas.width = sw;
+            sampleCanvas.height = sh;
+          }
+          const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+          if (ctx) {
+            ctx.drawImage(videoEl, 0, 0, sw, sh);
+            const found = await detectBarcodeFromCanvas(sampleCanvas, { fast: true });
+            if (found?.rawValue && !destroyed) {
+              stopCamera();
+              onDetected?.(found, 'camera');
+            }
+          }
+        } finally {
+          busyDetect = false;
+        }
+      }, 220);
+    } catch (err) {
+      stopCamera();
+      toast?.(err?.name === 'NotAllowedError'
+        ? 'Camera permission denied – import a barcode photo or type the code manually.'
+        : (err?.message || 'Could not start barcode camera.'), 'warning', 4500);
+    }
+  };
+
+  photoInput.addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file || destroyed) return;
+    if (!loadPhotoFile) {
+      toast?.('Photo import is unavailable.', 'error');
+      return;
+    }
+    toast?.('Scanning photo for barcode…', 'info', 1800);
+    try {
+      const photo = await loadPhotoFile(file);
+      let found = null;
+      try {
+        found = await detectBarcodeFromCanvas(photo.canvas, { fast: false });
+      } finally {
+        releaseCanvas(photo.canvas);
+      }
+      if (destroyed) return;
+      if (found?.rawValue) {
+        stopCamera();
+        onDetected?.(found, 'photo');
+      } else {
+        toast?.('No barcode detected in that photo. Try a sharper close-up or enter the NDC/DIN manually.', 'warning', 4500);
+      }
+    } catch (err) {
+      toast?.(`Could not scan barcode photo: ${err?.message || err}`, 'error');
+    }
+  });
+
+  const onDeviceChange = () => {
+    if (!destroyed) refreshDevices();
+  };
+  try { navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange); } catch (_) { /* ignore */ }
+  refreshDevices();
+
+  const destroy = () => {
+    destroyed = true;
+    try { navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange); } catch (_) { /* ignore */ }
+    stopCamera();
+  };
+
+  return {
+    deviceRowEl,
+    cameraWrap,
+    photoInput,
+    startCamera,
+    stopCamera,
+    pickPhoto: () => photoInput.click(),
+    refreshDevices,
+    isRunning,
+    destroy
+  };
+}
+
+export async function openBarcodeScannerModal({
+  showModal,
+  canUseLiveCamera,
+  loadPhotoFile,
+  getReferences,
+  getCustomDrugs,
+  getCurrentStructured,
+  onApplyDrug,
+  onLinkBarcode,
+  toast,
+  preferredCameraId = '',
+  onSaveCameraPrefs = null,
+  initialCode = ''
+}) {
+  let lastCode = '';
+  let lastMatch = null;
+  let closeModal = null;
 
   const manualInput = el('input', {
     type: 'text',
@@ -51,14 +286,21 @@ export async function openBarcodeScannerModal({
   });
 
   const resultBox = el('div', { class: 'barcode-result-box', id: 'barcode-result-box', hidden: true });
-  const cameraWrap = el('div', { class: 'barcode-camera-wrap', hidden: true });
-  const photoInput = el('input', {
-    type: 'file',
-    id: 'barcode-photo-input',
-    class: 'visually-hidden',
-    accept: 'image/*',
-    tabindex: '-1',
-    'aria-hidden': 'true'
+
+  const scanner = createBarcodeScannerController({
+    canUseLiveCamera,
+    loadPhotoFile,
+    preferredCameraId,
+    onSaveCameraPrefs,
+    toast,
+    idPrefix: 'barcode',
+    onDetected: (found, source) => {
+      manualInput.value = found.rawValue;
+      renderMatchResult(found.rawValue);
+      if (source === 'photo') {
+        toast?.(`Barcode detected (${found.format}).`, 'success', 2000);
+      }
+    }
   });
 
   const renderMatchResult = (code) => {
@@ -95,7 +337,7 @@ export async function openBarcodeScannerModal({
           on: {
             click: () => {
               onApplyDrug?.(match);
-              stopCamera();
+              scanner.stopCamera();
               closeModal?.('applied');
             }
           }
@@ -122,7 +364,7 @@ export async function openBarcodeScannerModal({
             on: {
               click: async () => {
                 await onLinkBarcode?.(parsed.raw, current);
-                stopCamera();
+                scanner.stopCamera();
                 closeModal?.('linked');
               }
             }
@@ -131,93 +373,18 @@ export async function openBarcodeScannerModal({
     );
   };
 
-  photoInput.addEventListener('change', async (ev) => {
-    const file = ev.target.files?.[0];
-    ev.target.value = '';
-    if (!file) return;
-    try {
-      const photo = await loadPhotoFile(file);
-      const found = await detectBarcodeFromCanvas(photo.canvas);
-      releaseCanvas(photo.canvas);
-      if (found?.rawValue) {
-        manualInput.value = found.rawValue;
-        renderMatchResult(found.rawValue);
-        toast?.(`Barcode detected (${found.format}).`, 'success', 2000);
-      } else {
-        toast?.('No barcode detected in that photo. Try a sharper close-up or type the NDC/DIN below.', 'warning', 4500);
-      }
-    } catch (err) {
-      toast?.(`Could not scan barcode photo: ${err?.message || err}`, 'error');
-    }
-  });
-
-  const startLiveBarcode = async () => {
-    if (!canUseLiveCamera?.()) {
-      photoInput.click();
-      return;
-    }
-    stopCamera();
-    cameraWrap.hidden = false;
-    clear(cameraWrap);
-    videoEl = el('video', { class: 'camera-video barcode-video', autoplay: true, playsinline: true, muted: true });
-    cameraWrap.append(
-      videoEl,
-      el('div', { class: 'barcode-guide-line', 'aria-hidden': 'true' })
-    );
-    try {
-      const acquired = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
-      });
-      if (modalClosed) {
-        try { acquired.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
-        return;
-      }
-      stream = acquired;
-      videoEl.srcObject = stream;
-      await videoEl.play().catch(() => {});
-      sampleCanvas = document.createElement('canvas');
-      sampleCanvas.width = 640;
-      sampleCanvas.height = 360;
-      let busyDetect = false;
-      pollTimer = setInterval(async () => {
-        if (modalClosed || busyDetect || !videoEl || !videoEl.videoWidth || !sampleCanvas) return;
-        busyDetect = true;
-        try {
-          const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-          if (ctx) {
-            ctx.drawImage(videoEl, 0, 0, sampleCanvas.width, sampleCanvas.height);
-            const found = await detectBarcodeFromCanvas(sampleCanvas);
-            if (found?.rawValue && !modalClosed) {
-              manualInput.value = found.rawValue;
-              stopCamera();
-              cameraWrap.hidden = true;
-              renderMatchResult(found.rawValue);
-            }
-          }
-        } finally {
-          busyDetect = false;
-        }
-      }, 280);
-    } catch (err) {
-      cameraWrap.hidden = true;
-      toast?.(err?.name === 'NotAllowedError'
-        ? 'Camera permission denied – upload a bottle photo or enter NDC/DIN manually.'
-        : (err?.message || 'Could not start barcode camera.'), 'warning', 4500);
-    }
-  };
-
   const body = el('div', { class: 'form-stack' },
-    el('p', { class: 'field-help', text: 'Scan a pill bottle barcode offline to match against your local catalog and linked custom medications. Nothing is sent over the network.' }),
-    cameraWrap,
+    el('p', { class: 'field-help', text: 'Scan a pill bottle barcode (1D UPC/EAN/Code128/39/ITF or 2D DataMatrix/QR) offline to match against your local catalog and linked custom medications. Nothing is sent over the network.' }),
+    scanner.deviceRowEl,
+    scanner.cameraWrap,
     el('div', { class: 'button-row wrap' },
-      el('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'btn-barcode-camera', on: { click: () => startLiveBarcode() } },
+      el('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'btn-barcode-camera', on: { click: () => scanner.startCamera() } },
         icon('camera', 16), el('span', { text: 'Live camera scan' })
       ),
-      el('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-barcode-photo', on: { click: () => photoInput.click() } },
+      el('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'btn-barcode-photo', on: { click: () => scanner.pickPhoto() } },
         icon('upload', 16), el('span', { text: 'Scan bottle photo' })
       ),
-      photoInput
+      scanner.photoInput
     ),
     el('form', {
       class: 'barcode-manual-row',
@@ -242,6 +409,7 @@ export async function openBarcodeScannerModal({
       actions: [{ label: 'Close', value: null, class: 'btn-secondary' }],
       onOpen: ({ close }) => {
         closeModal = close;
+        scanner.refreshDevices();
         if (initialCode) {
           manualInput.value = initialCode;
           renderMatchResult(initialCode);
@@ -249,8 +417,7 @@ export async function openBarcodeScannerModal({
       }
     });
   } finally {
-    modalClosed = true;
-    stopCamera();
+    scanner.destroy();
   }
   return { code: lastCode, match: lastMatch };
 }

@@ -1,4 +1,4 @@
-import { el, icon, iconButton } from '../utils/dom.js';
+import { el, icon, iconButton, createSwitchControl, syncSwitchControl } from '../utils/dom.js';
 import { formatDateTime } from '../utils/format.js';
 import { formatTabletNumber } from '../vision/detections.js';
 import { createDrugLabelField } from '../ui/drug-input.js';
@@ -101,9 +101,15 @@ export function openScanDetailsModal(scan, ctx) {
     el('span', { class: 'field-label', text: '2nd initials' }),
     el('input', { type: 'text', id: secondId, class: 'input', maxlength: '16', placeholder: 'e.g. AB', value: scan.secondVerifierInitials || '' })
   );
-  const doubleCheck = el('input', {
-    type: 'checkbox', id: doubleId, checked: Boolean(scan.doubleCountVerified),
-    on: { change: (ev) => { secondWrap.hidden = !ev.target.checked; } }
+  const doubleCheck = createSwitchControl({
+    id: doubleId,
+    label: '2nd count verified',
+    checked: Boolean(scan.doubleCountVerified),
+    className: 'switch-control-inline audit-switch',
+    onChange: (next, btn) => {
+      syncSwitchControl(btn, next);
+      secondWrap.hidden = !next;
+    }
   });
   const body = el('form', { class: 'form-stack', on: { submit: (e) => e.preventDefault() } },
     drugField.root,
@@ -116,10 +122,7 @@ export function openScanDetailsModal(scan, ctx) {
         el('span', { class: 'field-label', text: 'Verifier initials' }),
         el('input', { type: 'text', id: verifierId, class: 'input', maxlength: '16', placeholder: 'e.g. KJ', value: scan.verifierInitials || '' })
       ),
-      el('label', { class: 'audit-check-label', for: doubleId },
-        doubleCheck,
-        el('span', { text: '2nd count verified' })
-      ),
+      doubleCheck,
       secondWrap
     ),
     el('p', { class: 'field-help', text: 'Stats update automatically if you change the label. Audit initials and text stay only on this device.' })
@@ -134,7 +137,8 @@ export function openScanDetailsModal(scan, ctx) {
           const labelVal = drugField.getValue();
           const notesVal = document.getElementById(notesId)?.value || '';
           const verifierVal = document.getElementById(verifierId)?.value || '';
-          const doubleVal = Boolean(document.getElementById(doubleId)?.checked);
+          const doubleEl = document.getElementById(doubleId);
+          const doubleVal = doubleEl ? (doubleEl.getAttribute('aria-checked') === 'true' || Boolean(doubleEl.checked)) : false;
           const secondVal = doubleVal ? (document.getElementById(secondId)?.value || '') : '';
           try {
             await db.saveScanDetails(scan.id, {

@@ -185,3 +185,113 @@ export function iconButton(name, label, onClick, opts = {}) {
   if (opts.pressed !== undefined) btn.setAttribute('aria-pressed', String(Boolean(opts.pressed)));
   return btn;
 }
+
+/** Update a switch slider button's visual and ARIA state consistently. */
+export function syncSwitchControl(btn, checked, nextLabel = null) {
+  if (!btn) return;
+  const on = Boolean(checked);
+  btn.classList.toggle('is-on', on);
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-checked', String(on));
+  btn.setAttribute('aria-pressed', String(on));
+  if (nextLabel !== null) {
+    const lbl = btn.querySelector('.switch-label');
+    if (lbl) lbl.textContent = String(nextLabel);
+  }
+}
+
+/** Build a reusable accessible colored toggle switch slider button. */
+export function createSwitchControl({
+  id = '', label = '', checked = false, onChange = null,
+  className = '', title = '', iconName = null, ariaLabel = ''
+} = {}) {
+  const on = Boolean(checked);
+  const children = [];
+  if (iconName) children.push(icon(iconName, 15, 'switch-icon'));
+  if (label) children.push(el('span', { class: 'switch-label', text: label }));
+  children.push(
+    el('span', { class: 'switch-track', 'aria-hidden': 'true' },
+      el('span', { class: 'switch-thumb' })
+    )
+  );
+  const btn = el('button', {
+    type: 'button',
+    role: 'switch',
+    id: id || undefined,
+    class: `switch-control ${on ? 'is-on active' : ''} ${className}`.trim(),
+    'aria-checked': String(on),
+    'aria-pressed': String(on),
+    'aria-label': ariaLabel || undefined,
+    title: title || undefined,
+    on: {
+      click: (ev) => {
+        const next = btn.getAttribute('aria-checked') !== 'true';
+        if (onChange) onChange(next, btn, ev);
+        else syncSwitchControl(btn, next);
+      }
+    }
+  }, ...children);
+  return btn;
+}
+
+let helpTipListenersInstalled = false;
+
+function closeAllHelpTooltips(except = null) {
+  if (typeof document === 'undefined') return;
+  for (const openWrap of document.querySelectorAll('.help-tip-wrap.is-open')) {
+    if (openWrap === except) continue;
+    openWrap.classList.remove('is-open');
+    openWrap.querySelector('.help-tip-btn')?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function installHelpTipListeners() {
+  if (helpTipListenersInstalled || typeof document === 'undefined') return;
+  helpTipListenersInstalled = true;
+  document.addEventListener('click', (ev) => {
+    const target = ev.target;
+    if (target instanceof Element && target.closest('.help-tip-wrap')) return;
+    closeAllHelpTooltips();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeAllHelpTooltips();
+  });
+}
+
+/** Build a compact ? help tooltip button with hover/focus and tap-to-toggle popover. */
+export function createHelpTooltip(text, label = 'More information') {
+  installHelpTipListeners();
+  const popover = el('span', { class: 'help-tip-popover', role: 'tooltip', text: String(text || '') });
+  const btn = el('button', {
+    type: 'button',
+    class: 'help-tip-btn',
+    'aria-label': label,
+    'aria-expanded': 'false',
+    text: '?',
+    on: {
+      click: (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const wrap = btn.closest('.help-tip-wrap');
+        if (!wrap) return;
+        const willOpen = !wrap.classList.contains('is-open');
+        closeAllHelpTooltips(wrap);
+        wrap.classList.toggle('is-open', willOpen);
+        btn.setAttribute('aria-expanded', String(willOpen));
+        if (willOpen) {
+          const rect = btn.getBoundingClientRect();
+          wrap.classList.toggle('align-right', rect.left > window.innerWidth * 0.52);
+          wrap.classList.toggle('open-below', rect.top < 150);
+        }
+      },
+      mouseenter: () => {
+        const wrap = btn.closest('.help-tip-wrap');
+        if (!wrap) return;
+        const rect = btn.getBoundingClientRect();
+        wrap.classList.toggle('align-right', rect.left > window.innerWidth * 0.52);
+        wrap.classList.toggle('open-below', rect.top < 150);
+      }
+    }
+  });
+  return el('span', { class: 'help-tip-wrap' }, btn, popover);
+}

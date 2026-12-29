@@ -46,28 +46,52 @@ export const MARKER_SIZE_SCALES = {
   lg: 1.32
 };
 
-export function readOverlayColors(palette = 'default') {
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+export function normalizeHexColor(color) {
+  const s = String(color || '').trim();
+  return HEX_COLOR_RE.test(s) ? s.toLowerCase() : '';
+}
+
+function hexToRgba(hex, alpha = 0.16) {
+  const clean = normalizeHexColor(hex);
+  if (!clean) return '';
+  const r = parseInt(clean.slice(1, 3), 16);
+  const g = parseInt(clean.slice(3, 5), 16);
+  const b = parseInt(clean.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+export function readOverlayColors(palette = 'default', dotColor = '') {
+  let colors;
   if (palette && OVERLAY_PALETTES[palette]) {
-    return { ...OVERLAY_PALETTES[palette] };
+    colors = { ...OVERLAY_PALETTES[palette] };
+  } else {
+    let css = null;
+    try { css = getComputedStyle(document.documentElement); } catch (_) { /* tests */ }
+    const get = (name, fallback) => (css ? css.getPropertyValue(name).trim() || fallback : fallback);
+    colors = {
+      ai: get('--overlay-ai', '#22c55e'),
+      manual: get('--overlay-manual', '#f59e0b'),
+      selected: get('--overlay-selected', '#3b82f6'),
+      outlier: get('--overlay-outlier', '#fb7185'),
+      half: '#a855f7',
+      uncertain: '#f59e0b',
+      roi: '#38bdf8',
+      numberBg: get('--overlay-number-bg', 'rgba(15,17,23,0.9)'),
+      numberText: get('--overlay-number-text', '#ffffff'),
+      fillAi: get('--overlay-fill-ai', 'rgba(34,197,94,0.12)'),
+      fillManual: get('--overlay-fill-manual', 'rgba(245,158,11,0.14)'),
+      fillSelected: get('--overlay-fill-selected', 'rgba(59,130,246,0.22)'),
+      fillHalf: 'rgba(168,85,247,0.18)'
+    };
   }
-  let css = null;
-  try { css = getComputedStyle(document.documentElement); } catch (_) { /* tests */ }
-  const get = (name, fallback) => (css ? css.getPropertyValue(name).trim() || fallback : fallback);
-  return {
-    ai: get('--overlay-ai', '#22c55e'),
-    manual: get('--overlay-manual', '#f59e0b'),
-    selected: get('--overlay-selected', '#3b82f6'),
-    outlier: get('--overlay-outlier', '#fb7185'),
-    half: '#a855f7',
-    uncertain: '#f59e0b',
-    roi: '#38bdf8',
-    numberBg: get('--overlay-number-bg', 'rgba(15,17,23,0.9)'),
-    numberText: get('--overlay-number-text', '#ffffff'),
-    fillAi: get('--overlay-fill-ai', 'rgba(34,197,94,0.12)'),
-    fillManual: get('--overlay-fill-manual', 'rgba(245,158,11,0.14)'),
-    fillSelected: get('--overlay-fill-selected', 'rgba(59,130,246,0.22)'),
-    fillHalf: 'rgba(168,85,247,0.18)'
-  };
+  const customHex = normalizeHexColor(dotColor);
+  if (customHex) {
+    colors.ai = customHex;
+    colors.fillAi = hexToRgba(customHex, 0.16);
+  }
+  return colors;
 }
 
 function drawRoiMask(ctx, roi, width, height, s, colors) {
@@ -118,17 +142,18 @@ export function drawOverlayToContext(ctx, opts = {}) {
     width, height, detections = [], excludedDetections = [], showNumbers = true, opacity = 1,
     selectedId = null, reviewId = null, threshold = CONFIDENCE_DEFAULT,
     roi = null, viewScale = 1, clear = true, markerStyle = 'boxes',
-    markerPalette = 'default', markerSize = 'md'
+    markerPalette = 'default', markerSize = 'md', dotSizeScale = 1, dotColor = ''
   } = opts;
   if (clear) ctx.clearRect(0, 0, width, height);
   if (opacity <= 0) return;
   if (!detections.length && !excludedDetections.length && !roi) return;
 
-  const colors = readOverlayColors(markerPalette);
+  const colors = readOverlayColors(markerPalette, dotColor);
   const s = Math.max(0.0001, viewScale || 1);
   const clampedOpacity = clamp(opacity, 0, 1);
   const dotsOnly = markerStyle === 'dots';
   const sizeScale = MARKER_SIZE_SCALES[markerSize] || 1.0;
+  const dotScale = clamp(Number(dotSizeScale) || 1, 0.5, 2.0);
 
   if (roi) {
     drawRoiMask(ctx, roi, width, height, s, colors);
@@ -142,7 +167,7 @@ export function drawOverlayToContext(ctx, opts = {}) {
   const fontSize = screenFont / s;
   const badgeRadius = Math.min(fontSize * 0.72, medMin * 0.52);
   const baseLine = clamp(medMin * s * 0.045 * Math.sqrt(sizeScale), 1.4, 4.8) / s;
-  const dotRadius = Math.min(clamp(medMin * s * 0.14 * sizeScale, 3.6, 14) / s, medMin * 0.42);
+  const dotRadius = Math.min(clamp(medMin * s * 0.14 * sizeScale * dotScale, 2.8, 28) / s, medMin * 0.48);
 
   ctx.save();
   ctx.globalAlpha = clampedOpacity;
@@ -347,10 +372,12 @@ export class DualCanvasViewer {
       detections: [],
       excludedDetections: [],
       showOverlay: true,
-      showNumbers: true,
-      markerStyle: 'boxes',
+      showNumbers: false,
+      markerStyle: 'dots',
       markerPalette: 'default',
       markerSize: 'md',
+      dotSizeScale: 1,
+      dotColor: '',
       opacity: 1,
       selectedId: null,
       reviewId: null,
@@ -504,6 +531,8 @@ export class DualCanvasViewer {
       markerStyle: this.options.markerStyle,
       markerPalette: this.options.markerPalette,
       markerSize: this.options.markerSize,
+      dotSizeScale: this.options.dotSizeScale,
+      dotColor: this.options.dotColor,
       opacity: this.options.opacity,
       selectedId,
       reviewId: this.options.reviewId,
@@ -541,7 +570,7 @@ export class DualCanvasViewer {
     ctx.drawImage(this.photoCanvas, ox, oy, dw, dh);
 
     if (this.options.showOverlay && detCount > 0) {
-      ctx.fillStyle = readOverlayColors(this.options.markerPalette).ai;
+      ctx.fillStyle = readOverlayColors(this.options.markerPalette, this.options.dotColor).ai;
       for (const d of this.options.detections) {
         const cx = ox + ((d.x1 + d.x2) / 2) * scale;
         const cy = oy + ((d.y1 + d.y2) / 2) * scale;
@@ -930,7 +959,9 @@ export class DualCanvasViewer {
     includeSelection = false,
     markerStyle = this.options.markerStyle,
     markerPalette = this.options.markerPalette,
-    markerSize = this.options.markerSize
+    markerSize = this.options.markerSize,
+    dotSizeScale = this.options.dotSizeScale,
+    dotColor = this.options.dotColor
   } = {}) {
     if (!this.hasImage) return null;
     const c = document.createElement('canvas');
@@ -948,6 +979,8 @@ export class DualCanvasViewer {
       markerStyle,
       markerPalette,
       markerSize,
+      dotSizeScale,
+      dotColor,
       opacity: 1,
       selectedId: includeSelection ? this.options.selectedId : null,
       reviewId: null,
